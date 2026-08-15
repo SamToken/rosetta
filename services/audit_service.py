@@ -657,7 +657,9 @@ class AuditPipeline:
         doc_out.write_text(gen.generate(ir, usage=usage, model=self.options.model), encoding="utf-8")
 
         kb_bugs = (
-            self._kb_provider.bug_entries_for(ir.metadata.controller_name or "")
+            self._kb_provider.bug_entries_for(
+                ir.metadata.controller_name or "", domain=self.options.kb_domain
+            )
             if self._kb_provider else []
         )
         flags_out = output_dir / f"{stem}_flags.md"
@@ -833,7 +835,9 @@ class AuditPipeline:
         }
 
         kb_bugs = (
-            self._kb_provider.bug_entries_for(ir.metadata.controller_name or "")
+            self._kb_provider.bug_entries_for(
+                ir.metadata.controller_name or "", domain=opts.kb_domain
+            )
             if self._kb_provider else []
         )
         output_files["json"].write_text(ir.to_json(indent=2), encoding="utf-8")

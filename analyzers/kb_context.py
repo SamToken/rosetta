@@ -233,24 +233,43 @@ class KBContextProvider:
         d = domain.lower()
         return [e for e in self._entries if e.domaine.lower() == d]
 
-    def bug_entries_for(self, filename: str) -> list[KBEntry]:
-        """Retourne les entrées kb_type=bug pertinentes pour `filename` (score > 0)."""
+    def bug_entries_for(
+        self, filename: str, domain: Optional[str] = None
+    ) -> list[KBEntry]:
+        """Retourne les entrées kb_type=bug pertinentes pour `filename` (score > 0).
+
+        Score :
+          +3  kb_fichier contient le stem du fichier analysé
+          +2  kb_nom contient le stem
+          +2  domaine exact
+          +1  domaine partiel (sous-chaîne)
+
+        Le domaine est indispensable : un bug est souvent ancré sur un fichier
+        voisin du même domaine (ex : bug documenté sur `…ExecutionController.php`
+        mais remonté à l'analyse de `…Service.php`). Sans lui, ces bugs ne
+        remontaient jamais. À défaut de domaine explicite, on retombe sur le
+        stem — cohérent avec ``_score_and_sort``."""
         stem = Path(filename).stem.lower()
-        return [
-            e for _, e in sorted(
-                [
-                    (s, e)
-                    for e in self._entries
-                    if e.kb_type == "bug"
-                    for s in [
-                        (3 if stem and stem in e.fichier.lower() else 0)
-                        + (2 if stem and stem in e.nom.lower() else 0)
-                    ]
-                    if s > 0
-                ],
-                key=lambda x: -x[0],
-            )
-        ]
+        dom = (domain or stem).lower()
+        scored: list[tuple[int, KBEntry]] = []
+        for e in self._entries:
+            if e.kb_type != "bug":
+                continue
+            score = 0
+            if stem and stem in e.fichier.lower():
+                score += 3
+            if stem and stem in e.nom.lower():
+                score += 2
+            ed = e.domaine.lower()
+            if dom and ed:
+                if ed == dom:
+                    score += 2
+                elif dom in ed or ed in dom:
+                    score += 1
+            if score > 0:
+                scored.append((score, e))
+        scored.sort(key=lambda x: -x[0])
+        return [e for _, e in scored]
 
     def _score_and_sort(
         self, stem: str, domain: Optional[str]
