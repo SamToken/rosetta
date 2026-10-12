@@ -10,10 +10,13 @@ Déterministe, zéro LLM, zéro accès base. Best-effort (regex).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
 
 from analyzers.sql_analyzer import parse_sql, SqlFacts
 from analyzers.doctrine_hints import suggest_associations, AssociationHint
+
+# Un lookup KB : token → dict (format to_enricher_dict), ou None si pas de KB.
+KbLookup = Callable[[str], dict]
 
 
 def _method_for_line(source_line, entry_points) -> str:
@@ -24,12 +27,27 @@ def _method_for_line(source_line, entry_points) -> str:
     return "?"
 
 
+def _bare_column(col: str) -> str:
+    """'a.statut' → 'statut' ; 'C_TYP_FLX' → 'C_TYP_FLX'. Les fiches KB
+    stockent le nom de colonne nu, pas qualifié par un alias."""
+    return col.rsplit(".", 1)[-1]
+
+
 class SqlMapGenerator:
-    def generate(self, irs: list[Any]) -> str:
+    def generate(self, irs: list[Any], kb_lookup: Optional[KbLookup] = None) -> str:
         blocks: list[str] = []
         all_tables_read: set[str] = set()
         all_tables_written: set[str] = set()
         total_joins = 0
+
+        def _kb_hit(token: str) -> Optional[tuple[str, str]]:
+            """(label, confiance) si le token est connu du KB avec un label, sinon None."""
+            if not kb_lookup or not token:
+                return None
+            res = kb_lookup(token) or {}
+            if res.get("found") and res.get("label"):
+                return res["label"], res.get("confiance") or "inferred"
+            return None
 
         for ir in irs:
             class_full = Path(ir.metadata.source_file).stem
@@ -42,6 +60,8 @@ class SqlMapGenerator:
             by_method: dict[str, tuple[set[str], set[str]]] = {}
             # méthode → colonnes touchées (SELECT + filtres WHERE/ON)
             by_method_cols: dict[str, set[str]] = {}
+            # colonnes du fichier (noms nus) pour l'annotation KB
+            f_cols: set[str] = set()
             # associations Doctrine candidates, dédupliquées par clé métier
             f_assoc: dict[tuple[str, str, str, str], AssociationHint] = {}
 
@@ -63,6 +83,8 @@ class SqlMapGenerator:
                 w.update(facts.tables_written)
                 by_method_cols.setdefault(meth, set()).update(
                     facts.columns + facts.where_columns)
+                f_cols.update(_bare_column(c)
+                              for c in facts.columns + facts.where_columns)
 
             if not (f_read or f_write):
                 continue
@@ -120,6 +142,18 @@ class SqlMapGenerator:
                             f"- `{h.owning_table}` ⟷ `{h.inverse_table}` "
                             f"via `{h.fk_column} = {h.ref_column}` → association possible "
                             "(sens indéterminé)")
+            # Sémantique connue du KB pour les tables/colonnes touchées
+            if kb_lookup:
+                kb_lines = []
+                for tok in sorted(f_read | f_write) + sorted(f_cols):
+                    hit = _kb_hit(tok)
+                    if hit:
+                        label, conf = hit
+                        kb_lines.append(f"- `{tok}` : {label} _(KB {conf})_")
+                if kb_lines:
+                    lines.append("")
+                    lines.append("**Sémantique KB** :")
+                    lines.extend(kb_lines)
             lines.append("")
             blocks.append("\n".join(lines))
 

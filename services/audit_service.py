@@ -450,10 +450,26 @@ class AuditPipeline:
         recipes_out.write_text(RecipeBook().render_catalog(), encoding="utf-8")
         self._p(f"   ✓ {recipes_out}")
 
-        # Carte SQL (#7) — tables/jointures depuis les opérations, sans accès base
+        # Carte SQL (#7) — tables/jointures depuis les opérations, sans accès base.
+        # Annotée de la sémantique KB (sql_artifacts/schema) si un KB est dispo.
         from generators.sql_map_generator import SqlMapGenerator
         sql_out = details_dir / "sql_map.md"
-        sql_out.write_text(SqlMapGenerator().generate(all_irs), encoding="utf-8")
+        _sql_kb_lookup = None
+        try:
+            from rosetta_kb import DEFAULT_KB_PATH
+            from services.kb_service import KBService
+            _sql_kb_path = self.options.kb_root if (
+                self.options.kb_root and self.options.kb_root.is_dir()
+            ) else Path(DEFAULT_KB_PATH).expanduser()
+            if _sql_kb_path.exists():
+                _sql_svc = KBService(_sql_kb_path)
+                _sql_kb_lookup = lambda tok: _sql_svc.lookup(tok).to_enricher_dict()
+        except Exception:
+            _sql_kb_lookup = None
+        sql_out.write_text(
+            SqlMapGenerator().generate(all_irs, kb_lookup=_sql_kb_lookup),
+            encoding="utf-8",
+        )
         self._p(f"   ✓ {sql_out}")
 
         # Signaux migration schéma (couche 2) — tables mortes / noms dynamiques.
