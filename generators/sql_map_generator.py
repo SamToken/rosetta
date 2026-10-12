@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from analyzers.sql_analyzer import parse_sql, SqlFacts
+from analyzers.doctrine_hints import suggest_associations, AssociationHint
 
 
 def _method_for_line(source_line, entry_points) -> str:
@@ -39,6 +40,8 @@ class SqlMapGenerator:
             outer = 0
             # méthode → (lues, écrites)
             by_method: dict[str, tuple[set[str], set[str]]] = {}
+            # associations Doctrine candidates, dédupliquées par clé métier
+            f_assoc: dict[tuple[str, str, str, str], AssociationHint] = {}
 
             for op in ir.operations:
                 facts = parse_sql(op.details or "")
@@ -49,6 +52,9 @@ class SqlMapGenerator:
                 f_joins.update(facts.joins)
                 star += 1 if facts.select_star else 0
                 outer += 1 if facts.oracle_outer_join else 0
+                for h in suggest_associations(facts):
+                    f_assoc.setdefault(
+                        (h.owning_table, h.inverse_table, h.fk_column, h.ref_column), h)
                 meth = _method_for_line(op.source_line, ir.entry_points)
                 r, w = by_method.setdefault(meth, (set(), set()))
                 r.update(facts.tables_read)
@@ -91,6 +97,20 @@ class SqlMapGenerator:
                 lines.append("")
                 lines.append("**Méthodes → tables** :")
                 lines.extend(meth_lines)
+            if f_assoc:
+                lines.append("")
+                lines.append("**Associations Doctrine (suggestions)** :")
+                for h in sorted(f_assoc.values(),
+                                key=lambda x: (x.owning_table, x.inverse_table)):
+                    if h.directed:
+                        lines.append(
+                            f"- `{h.owning_table}` ⟶ `{h.inverse_table}` "
+                            f"via `{h.fk_column}` → `{h.kind}` possible")
+                    else:
+                        lines.append(
+                            f"- `{h.owning_table}` ⟷ `{h.inverse_table}` "
+                            f"via `{h.fk_column} = {h.ref_column}` → association possible "
+                            "(sens indéterminé)")
             lines.append("")
             blocks.append("\n".join(lines))
 
