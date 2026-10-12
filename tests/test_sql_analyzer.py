@@ -103,3 +103,17 @@ def test_parse_sql_join_facts_et_aliases():
     assert f.join_facts[0].columns == [("a.id", "b.alpha_id")]
     # La 2e jointure : seule la paire colonne=colonne, pas le littéral 'O'.
     assert f.join_facts[1].columns == [("b.id", "g.beta_id")]
+
+
+def test_generateur_colonnes_par_methode():
+    ir = create_ir(source_file="/x/AlphaService.php", controller_name="Alpha")
+    ir.entry_points = [EntryPoint(name="getX", original_name="getX",
+                                  start_line=1, end_line=50)]
+    ir.operations = [
+        Operation(id="op1", type=OperationType.DB_READ,
+                  details="SELECT a.nom, a.code FROM T_ALPHA a WHERE a.statut = 'X'",
+                  source_line=10),
+    ]
+    out = SqlMapGenerator().generate([ir])
+    assert "colonnes :" in out
+    assert "`a.nom`" in out and "`a.code`" in out and "`a.statut`" in out

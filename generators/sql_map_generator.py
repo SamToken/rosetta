@@ -40,6 +40,8 @@ class SqlMapGenerator:
             outer = 0
             # méthode → (lues, écrites)
             by_method: dict[str, tuple[set[str], set[str]]] = {}
+            # méthode → colonnes touchées (SELECT + filtres WHERE/ON)
+            by_method_cols: dict[str, set[str]] = {}
             # associations Doctrine candidates, dédupliquées par clé métier
             f_assoc: dict[tuple[str, str, str, str], AssociationHint] = {}
 
@@ -59,6 +61,8 @@ class SqlMapGenerator:
                 r, w = by_method.setdefault(meth, (set(), set()))
                 r.update(facts.tables_read)
                 w.update(facts.tables_written)
+                by_method_cols.setdefault(meth, set()).update(
+                    facts.columns + facts.where_columns)
 
             if not (f_read or f_write):
                 continue
@@ -93,6 +97,11 @@ class SqlMapGenerator:
                     parts.append("écrit " + ", ".join(f"`{t}`" for t in sorted(w)))
                 if parts:
                     meth_lines.append(f"- `{meth}()` : {' ; '.join(parts)}")
+                    cols = by_method_cols.get(meth) or set()
+                    if cols:
+                        meth_lines.append(
+                            "  - colonnes : "
+                            + ", ".join(f"`{c}`" for c in sorted(cols)))
             if meth_lines:
                 lines.append("")
                 lines.append("**Méthodes → tables** :")
