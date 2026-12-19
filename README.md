@@ -75,6 +75,18 @@ cd ~/projects/rosetta && .venv/bin/python3 rosetta_analyze.py \
 .venv/bin/python3 rosetta_analyze.py MonService.php --bug-check --output-dir ./output
 ```
 
+### Budget de tokens du LLM (variables d'environnement)
+
+| Variable | Défaut | Rôle |
+|----------|--------|------|
+| `ROSETTA_LLM_MAX_TOKENS` | 2500 | Plancher de `max_tokens` des appels d'enrichissement (OpenRama) |
+| `ROSETTA_LLM_MAX_TOKENS_BUGCHECK` | 6000 | `max_tokens` de la grille de bugs (`--bug-check`) uniquement ; borné par `ROSETTA_LLM_MAX_TOKENS_CAP` |
+| `ROSETTA_LLM_MAX_TOKENS_CAP` | 8000 | Plafond du budget, y compris pour l'unique retry sur réponse tronquée |
+
+Le modèle de raisonnement consomme aussi ce budget : avec un plafond trop bas la réponse peut finir en
+`finish_reason=length` avec un contenu vide. La grille fait alors un retry (budget doublé, borné par le
+plafond) ; si l'échec persiste, le rapport indique « grille incomplète (réponse tronquée) » au lieu de « 0 bug ».
+
 ## Analyse PHP — mode Remote (API)
 
 ```bash

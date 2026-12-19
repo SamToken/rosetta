@@ -8,6 +8,9 @@ Variables optionnelles (OpenRama uniquement ; Anthropic inchange) :
 - OPENRAMA_DISABLE_THINKING (defaut false) : ajoute chat_template_kwargs.enable_thinking=false
   au payload. Champ dependant du serveur (vLLM/template) : il peut etre ignore.
 Variable de retry (enrichissement) : ROSETTA_LLM_MAX_TOKENS_CAP (defaut 8000), voir escalated_max_tokens().
+Variable de la grille de bugs (--bug-check) : ROSETTA_LLM_MAX_TOKENS_BUGCHECK (defaut 6000), voir
+bugcheck_max_tokens() ; utilisee uniquement par BugEnricher, bornee par ROSETTA_LLM_MAX_TOKENS_CAP.
+Les autres appels gardent le plancher ROSETTA_LLM_MAX_TOKENS.
 """
 import logging
 import os
@@ -221,6 +224,14 @@ def _build_backends() -> list[tuple[str, object]]:
 def escalated_max_tokens(current: int) -> int:
     """Budget double pour le retry, plafonne par ROSETTA_LLM_MAX_TOKENS_CAP (defaut 8000)."""
     return min(current * 2, max(_env_int("ROSETTA_LLM_MAX_TOKENS_CAP", 8000), current))
+
+
+def bugcheck_max_tokens() -> int:
+    """max_tokens de la grille de bugs : ROSETTA_LLM_MAX_TOKENS_BUGCHECK (defaut 6000), borne par le CAP."""
+    return min(
+        _env_int("ROSETTA_LLM_MAX_TOKENS_BUGCHECK", 6000),
+        _env_int("ROSETTA_LLM_MAX_TOKENS_CAP", 8000),
+    )
 
 
 def any_backend_configured() -> bool:

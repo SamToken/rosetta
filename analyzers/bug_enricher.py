@@ -19,9 +19,6 @@ from ir.schema import IRSchema, BugFinding, BugCategory, BugSeverity
 from analyzers.llm_enricher import TokenUsage, PRICING
 from analyzers.db_relevance import method_touches_db
 
-# Budget de sortie de base d'un appel de grille (le client OpenAI-compatible applique son propre plancher).
-_BASE_MAX_TOKENS = 1500
-
 if TYPE_CHECKING:
     from analyzers.kb_context import KBContextProvider
 
@@ -250,7 +247,7 @@ class BugEnricher:
             "Retourne uniquement les bugs réellement présents dans CE code."
         )
 
-        from llm_client import escalated_max_tokens
+        from llm_client import bugcheck_max_tokens, escalated_max_tokens
 
         def call(budget: int):
             response = self.client.messages.create(
@@ -271,10 +268,11 @@ class BugEnricher:
             raw = response.content[0].text.strip() if response.content else ""
             return response, raw, _parse_response(raw)
 
-        response, raw, findings = call(_BASE_MAX_TOKENS)
+        base = bugcheck_max_tokens()
+        response, raw, findings = call(base)
         if findings is None:
             # Un seul retry, budget plus eleve (borne par ROSETTA_LLM_MAX_TOKENS_CAP).
-            used = getattr(response, "max_tokens_used", None) or _BASE_MAX_TOKENS
+            used = getattr(response, "max_tokens_used", None) or base
             budget = escalated_max_tokens(used)
             if budget > used or not _is_truncated(response, raw):
                 self.retried_chunks += 1
