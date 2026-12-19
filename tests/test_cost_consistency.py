@@ -46,3 +46,10 @@ def test_meta_cost_uses_effective_model():
     assert rosetta_analyze._meta_cost(_usage(), UNKNOWN, 0.0) == COST_UNKNOWN_LABEL
     assert rosetta_analyze._meta_cost(None, UNKNOWN, 0.0) == "$0.00"
     assert rosetta_analyze._meta_cost(_usage(), KNOWN, 0.6) == "$0.6000"
+
+
+def test_footer_model_line_comes_from_model_line():
+    from generators.model_info import model_line
+
+    for model in (KNOWN, UNKNOWN):
+        assert model_line(model, False) in _generate_footer(_usage(), model)
