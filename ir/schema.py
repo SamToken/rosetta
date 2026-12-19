@@ -403,6 +403,10 @@ class IRSchema(BaseModel):
     # Bugs techniques détectés par grille structurée (1 appel LLM/fichier, --bug-check)
     bug_findings: list[BugFinding] = Field(default_factory=list)
 
+    # None = grille non lancee ; "incomplete" = au moins un chunk sans reponse exploitable
+    # (distinct de "complete" avec bug_findings vide = 0 bug reel).
+    bug_check_status: Optional[Literal["complete", "incomplete"]] = None
+    bug_check_failed_chunks: int = 0
     # Relations sémantiques extraites statiquement par RelationExtractor
     relations: list[Relation] = Field(default_factory=list)
 

@@ -19,6 +19,9 @@ from ir.schema import IRSchema, BugFinding, BugCategory, BugSeverity
 from analyzers.llm_enricher import TokenUsage, PRICING
 from analyzers.db_relevance import method_touches_db
 
+# Budget de sortie de base d'un appel de grille (le client OpenAI-compatible applique son propre plancher).
+_BASE_MAX_TOKENS = 1500
+
 if TYPE_CHECKING:
     from analyzers.kb_context import KBContextProvider
 
@@ -164,6 +167,8 @@ class BugEnricher:
         self.model = model
         self.usage = TokenUsage()
         self.kb_provider = kb_provider
+        self.retried_chunks = 0
+        self.incomplete_chunks = 0
         #: Matcher des tables de l'inventaire (même déclencheur DB que llm_enricher).
         self._table_matcher = table_matcher
 
@@ -199,6 +204,7 @@ class BugEnricher:
                   f"({len(php_source):,} chars / {len(chunks)} × ≤{MAX_SOURCE_CHARS:,})")
 
         all_findings: list[BugFinding] = []
+        failed_chunks = 0
         for i, chunk in enumerate(chunks):
             label = ir.metadata.controller_name
             if len(chunks) > 1:
@@ -207,6 +213,10 @@ class BugEnricher:
             if kb_context_schema and method_touches_db(chunk, self._table_matcher):
                 chunk_ctx = kb_context_schema
             findings = self._analyze(chunk, label, bundle, chunk_ctx)
+            if findings is None:
+                self.incomplete_chunks += 1
+                failed_chunks += 1
+                continue
             all_findings.extend(findings)
 
         # Dédupliquer par fragment (même bug peut apparaître dans le contexte chevauchant)
@@ -217,6 +227,8 @@ class BugEnricher:
                 seen.add(key)
                 ir.bug_findings.append(finding)
 
+        ir.bug_check_status = "incomplete" if failed_chunks else "complete"
+        ir.bug_check_failed_chunks = failed_chunks
         return ir
 
     def _analyze(
@@ -225,7 +237,8 @@ class BugEnricher:
         filename: str,
         dep_bundle: str = "",
         kb_context: str = "",
-    ) -> list[BugFinding]:
+    ) -> Optional[list[BugFinding]]:
+        """Findings du chunk ; None si la grille reste inexploitable apres retry (!= [] = 0 bug)."""
         dep_section = f"\n\n{dep_bundle}" if dep_bundle else ""
         kb_section = f"\n\n{kb_context}" if kb_context else ""
         user_message = (
@@ -237,23 +250,39 @@ class BugEnricher:
             "Retourne uniquement les bugs réellement présents dans CE code."
         )
 
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=1500,
-            system=[{
-                "type": "text",
-                "text": SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral"},
-            }],
-            messages=[{"role": "user", "content": user_message}],
-        )
+        from llm_client import escalated_max_tokens
 
-        self.usage.input_tokens          += response.usage.input_tokens
-        self.usage.output_tokens         += response.usage.output_tokens
-        self.usage.cache_read_tokens     += getattr(response.usage, "cache_read_input_tokens", 0)
-        self.usage.cache_creation_tokens += getattr(response.usage, "cache_creation_input_tokens", 0)
+        def call(budget: int):
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=budget,
+                system=[{
+                    "type": "text",
+                    "text": SYSTEM_PROMPT,
+                    "cache_control": {"type": "ephemeral"},
+                }],
+                messages=[{"role": "user", "content": user_message}],
+            )
+            # Chaque appel est comptabilise, retry inclus.
+            self.usage.input_tokens          += response.usage.input_tokens
+            self.usage.output_tokens         += response.usage.output_tokens
+            self.usage.cache_read_tokens     += getattr(response.usage, "cache_read_input_tokens", 0)
+            self.usage.cache_creation_tokens += getattr(response.usage, "cache_creation_input_tokens", 0)
+            raw = response.content[0].text.strip() if response.content else ""
+            return response, raw, _parse_response(raw)
 
-        return _parse_response(response.content[0].text.strip())
+        response, raw, findings = call(_BASE_MAX_TOKENS)
+        if findings is None:
+            # Un seul retry, budget plus eleve (borne par ROSETTA_LLM_MAX_TOKENS_CAP).
+            used = getattr(response, "max_tokens_used", None) or _BASE_MAX_TOKENS
+            budget = escalated_max_tokens(used)
+            if budget > used or not _is_truncated(response, raw):
+                self.retried_chunks += 1
+                print(f"  ⚠ grille {filename} : réponse inexploitable "
+                      f"(finish_reason={_finish_reason(response)}), retry max_tokens {used} → {budget}")
+                response, raw, findings = call(budget)
+
+        return findings
 
 
 def _find_method_boundaries(lines: list[str]) -> list[tuple[int, int]]:
@@ -322,7 +351,18 @@ def _chunk_source(source: str) -> list[str]:
     return chunks if chunks else [source]
 
 
-def _parse_response(raw: str) -> list[BugFinding]:
+def _finish_reason(response) -> str:
+    return getattr(response, "finish_reason", None) or getattr(response, "stop_reason", None) or "-"
+
+
+def _is_truncated(response, raw: str) -> bool:
+    return not raw or _finish_reason(response) in {"length", "max_tokens"}
+
+
+def _parse_response(raw: str) -> Optional[list[BugFinding]]:
+    """None = reponse vide ou JSON inexploitable ; [] = grille lue, aucun bug."""
+    if not raw:
+        return None
     raw = re.sub(r"^```\w*\s*", "", raw.strip())
     raw = re.sub(r"\s*```$", "", raw.strip())
     m = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -332,7 +372,9 @@ def _parse_response(raw: str) -> list[BugFinding]:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        return []
+        return None
+    if not isinstance(data, dict):
+        return None
 
     findings: list[BugFinding] = []
     for item in data.get("bugs", []):
