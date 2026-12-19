@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from ir.schema import BUG_GRID_INCOMPLETE_LABEL
-from generators.model_info import pricing_for, model_line
+from generators.model_info import pricing_for, model_line, privacy_line
 from aggregators.business_aggregator import AggregatedInsights, DecisionGap, CriticalMethod, ImpactRow, CodeDivergence
 from analyzers.llm_enricher import TokenUsage, PRICING, COST_UNKNOWN_LABEL
 
