@@ -1,0 +1,219 @@
+"""Rosetta - Client LLM : OpenRama, passerelle LiteLLM (token Okapi) ou API Anthropic directe.
+
+`make_client()` retourne un objet exposant `.messages.create(...)` au format Anthropic.
+Ordre par defaut : openrama -> okapi -> anthropic (surchargeable via LLM_PROVIDERS).
+"""
+import logging
+import os
+import sys
+from datetime import datetime
+from types import SimpleNamespace
+
+import httpx
+
+import config  # noqa: F401  charge .env dans os.environ
+
+log = logging.getLogger("rosetta.llm")
+_FAILURES = (httpx.TransportError, httpx.HTTPStatusError, EnvironmentError)
+_TRACE_FILE = os.path.expanduser(
+    os.environ.get("ROSETTA_LLM_LOG", "~/rosetta-data/llm_calls.log")
+)
+
+
+def _has(*keys: str) -> bool:
+    return all(os.environ.get(k, "").strip() for k in keys)
+
+
+def openrama_configured() -> bool:
+    return _has("OPENRAMA_URL", "OPENRAMA_TOKEN", "OPENRAMA_MODEL")
+
+
+def okapi_configured() -> bool:
+    return _has("OKAPI_URL", "OKAPI_CLIENT_ID", "OKAPI_CLIENT_SECRET", "LITELLM_GATAPE_URL")
+
+
+def _flatten_system(system) -> str:
+    """Anthropic: liste de blocs {type, text, cache_control} -> str simple pour vLLM/Qwen."""
+    if isinstance(system, str):
+        return system
+    return "\n\n".join(
+        (b.get("text", "") if isinstance(b, dict) else getattr(b, "text", ""))
+        for b in system
+    )
+
+
+class _OpenAICompatMessages:
+    """Backend generique /chat/completions, expose l'interface Anthropic `.create()`."""
+
+    def __init__(self, *, base_url, path, get_token, reset_token=None,
+                 model_override=None, flatten_system=False, timeout=120):
+        self._url = f"{base_url.strip().rstrip('/')}{path}"
+        self._get_token = get_token
+        self._reset_token = reset_token
+        self._model_override = model_override
+        self._flatten = flatten_system
+        self._timeout = timeout
+
+    def _post(self, payload: dict) -> httpx.Response:
+        return httpx.post(
+            self._url,
+            json=payload,
+            headers={"Authorization": f"Bearer {self._get_token()}"},
+            timeout=self._timeout,
+        )
+
+    def create(self, *, model: str, max_tokens: int, system, messages: list,
+               temperature=None, **_ignored):
+        sys_content = _flatten_system(system) if self._flatten else system
+        payload = {
+            "model": self._model_override or model,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": sys_content}, *messages],
+        }
+        if temperature is not None:
+            payload["temperature"] = temperature
+        resp = self._post(payload)
+        if resp.status_code == 401 and self._reset_token:  # token expire (Okapi)
+            self._reset_token()
+            resp = self._post(payload)
+        resp.raise_for_status()
+        data = resp.json()
+
+        u = data.get("usage") or {}
+        cache_read = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        cache_write = u.get("cache_creation_input_tokens") or 0
+        text = data["choices"][0]["message"].get("content") or ""
+        return SimpleNamespace(
+            model=data.get("model") or payload["model"],
+            content=[SimpleNamespace(text=text)],
+            usage=SimpleNamespace(
+                input_tokens=max(0, (u.get("prompt_tokens") or 0) - cache_read - cache_write),
+                output_tokens=u.get("completion_tokens") or 0,
+                cache_read_input_tokens=cache_read,
+                cache_creation_input_tokens=cache_write,
+            ),
+        )
+
+
+def _build_openrama():
+    token = os.environ["OPENRAMA_TOKEN"].strip()
+    return _OpenAICompatMessages(
+        base_url=os.environ["OPENRAMA_URL"],
+        path="/chat/completions",          # pas de /v1 chez OpenRama
+        get_token=lambda: token,           # token statique, pas de refresh
+        model_override=os.environ["OPENRAMA_MODEL"].strip(),
+        flatten_system=True,
+    )
+
+
+def _build_okapi():
+    state = {"token": None}
+
+    def get_token():
+        if state["token"] is None:
+            import okapi
+            state["token"] = okapi.get_okapi_token()
+        return state["token"]
+
+    return _OpenAICompatMessages(
+        base_url=os.environ["LITELLM_GATAPE_URL"],
+        path="/v1/chat/completions",
+        get_token=get_token,
+        reset_token=lambda: state.update(token=None),
+    )
+
+
+class _AnthropicBackend:
+    def __init__(self):
+        self._client = None
+
+    def create(self, **kwargs):
+        if self._client is None:
+            import anthropic
+            self._client = anthropic.Anthropic()
+        return self._client.messages.create(**kwargs)
+
+
+def _provider_order() -> list[str]:
+    raw = os.environ.get("LLM_PROVIDERS", "openrama,okapi,anthropic")
+    return [p.strip().lower() for p in raw.split(",") if p.strip()]
+
+
+def _build_backends() -> list[tuple[str, object]]:
+    backends = []
+    for name in _provider_order():
+        if name == "openrama" and openrama_configured():
+            backends.append((name, _build_openrama()))
+        elif name == "okapi" and okapi_configured():
+            backends.append((name, _build_okapi()))
+        elif name == "anthropic" and os.environ.get("ANTHROPIC_API_KEY", "").strip():
+            backends.append((name, _AnthropicBackend()))
+    return backends
+
+
+def any_backend_configured() -> bool:
+    """True si au moins un backend de LLM_PROVIDERS est utilisable (sans exiger ANTHROPIC_API_KEY)."""
+    return bool(_build_backends())
+
+
+def effective_model(requested: str) -> str:
+    """Nom du modele reellement utilise en premier choix (pour les rapports)."""
+    order = _provider_order()
+    if order and order[0] == "openrama" and openrama_configured():
+        return os.environ["OPENRAMA_MODEL"].strip()
+    return requested
+
+
+def _trace(name: str, res) -> None:
+    """Une ligne par appel : heure, backend, modele reel, tokens. Ne doit jamais casser l'appel."""
+    try:
+        used = getattr(res, "model", None) or "?"
+        u = res.usage
+        line = (f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{name}\t{used}\t"
+                f"{getattr(u, 'input_tokens', 0)}\t{getattr(u, 'output_tokens', 0)}\n")
+        os.makedirs(os.path.dirname(_TRACE_FILE), exist_ok=True)
+        with open(_TRACE_FILE, "a", encoding="utf-8") as f:
+            f.write(line)
+        log.info("backend=%s model=%s", name, used)
+    except Exception:
+        pass
+
+
+class _ChainMessages:
+    """Essaie les backends dans l'ordre ; un backend en echec est ecarte durablement."""
+
+    def __init__(self, backends):
+        if not backends:
+            raise EnvironmentError("[Rosetta] Aucun backend LLM configure dans .env")
+        self._backends = list(backends)
+
+    def create(self, **kwargs):
+        while True:
+            name, backend = self._backends[0]
+            try:
+                res = backend.create(**kwargs)
+                _trace(name, res)
+                return res
+            except _FAILURES as exc:
+                if len(self._backends) == 1:
+                    raise
+                self._backends.pop(0)
+                print(
+                    f"  [llm] {name} indisponible ({type(exc).__name__}: {exc}) "
+                    f"-> bascule sur {self._backends[0][0]}",
+                    file=sys.stderr, flush=True,
+                )
+
+
+class ChainClient:
+    def __init__(self, backends) -> None:
+        self.messages = _ChainMessages(backends)
+
+
+def make_client():
+    """OpenRama / Okapi / Anthropic selon .env (ordre: LLM_PROVIDERS)."""
+    backends = _build_backends()
+    if backends:
+        return ChainClient(backends)
+    import anthropic
+    return anthropic.Anthropic()
