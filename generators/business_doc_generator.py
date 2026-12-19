@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional
 from ir.schema import IRSchema, Flag, LLMInsight, BugSeverity
 from analyzers.llm_enricher import TokenUsage, PRICING, COST_UNKNOWN_LABEL
+from generators.model_info import model_line
 from analyzers.bug_enricher import format_bug_findings_md
 from generators.code_citations import cite_md
 from generators.migration_recipes import RecipeBook
@@ -512,9 +513,8 @@ def _generate_footer(usage: TokenUsage, model: str) -> str:
     pricing = PRICING.get(model)  # None : pas de tarif connu, jamais de tarif par defaut
     if pricing:
         cache_saved = f"${(usage.cache_read_tokens / 1_000_000) * pricing['input'] * 0.9:.4f}"
-        price_label = f"Input ${pricing['input']:.2f}/1M · Output ${pricing['output']:.2f}/1M"
     else:
-        cache_saved, price_label = COST_UNKNOWN_LABEL, "Tarification : n/a"
+        cache_saved = COST_UNKNOWN_LABEL
     cache_active = usage.cache_read_tokens > 0
 
     lines = [
@@ -532,9 +532,7 @@ def _generate_footer(usage: TokenUsage, model: str) -> str:
         f"| **Coût estimé** | **{usage.cost_label(model)}** |",
         f"| **Économie cache** | **{cache_saved}** |",
         "",
-        f"*Modèle : {model or 'inconnu'} "
-        f"| {price_label}"
-        f" | Cache actif : {'oui' if cache_active else 'non — system prompt < 1024 tokens ?'}*",
+        f"*{model_line(model or 'inconnu', cache_active)}*",
         "",
     ]
     return "\n".join(lines)
