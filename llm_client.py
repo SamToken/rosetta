@@ -42,6 +42,27 @@ def _flatten_system(system) -> str:
     )
 
 
+def _normalize_messages(messages: list) -> list:
+    """Format Anthropic -> OpenAI : content en liste de blocs -> str, sans cache_control.
+
+    Les messages dont content est deja une chaine sont laisses tels quels ; l'entree n'est pas mutee.
+    """
+    out = []
+    for m in messages:
+        content = m.get("content") if isinstance(m, dict) else None
+        if not isinstance(content, list):
+            out.append(m)
+            continue
+        parts = []
+        for b in content:
+            if isinstance(b, str):
+                parts.append(b)
+            elif isinstance(b, dict) and b.get("type", "text") == "text":
+                parts.append(b.get("text", ""))
+        out.append({k: v for k, v in m.items() if k != "cache_control"} | {"content": "\n".join(parts)})
+    return out
+
+
 class _OpenAICompatMessages:
     """Backend generique /chat/completions, expose l'interface Anthropic `.create()`."""
 
@@ -68,7 +89,7 @@ class _OpenAICompatMessages:
         payload = {
             "model": self._model_override or model,
             "max_tokens": max_tokens,
-            "messages": [{"role": "system", "content": sys_content}, *messages],
+            "messages": [{"role": "system", "content": sys_content}, *_normalize_messages(messages)],
         }
         if temperature is not None:
             payload["temperature"] = temperature
