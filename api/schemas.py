@@ -35,7 +35,7 @@ class AuditFileSummary(BaseModel):
     flag_types: dict[str, int] = Field(default_factory=dict, description="Nombre de flags par type (ex: {'missing_branch': 7})")
     insights_total: int
     llm_cost_usd: float
-    status: str = Field(description="'success' | 'no_llm' | 'error'")
+    status: str = Field(description="'success' | 'partial' | 'no_llm' | 'error'")
 
 
 class AuditJobResult(BaseModel):
@@ -43,6 +43,7 @@ class AuditJobResult(BaseModel):
 
     total_files: int
     total_insights: int
+    parse_failed_insights: int = Field(0, description="Insights en erreur de parsing LLM (inclus dans total_insights)")
     total_cost_usd: float
     processing_time_seconds: float
     health_score: Optional[int] = Field(None, description="Score santé global 0-100")
@@ -70,7 +71,7 @@ class JobStatusResponse(BaseModel):
     """État complet d'un job d'audit."""
 
     job_id: str
-    status: Literal["queued", "running", "success", "error"]
+    status: Literal["queued", "running", "success", "partial", "error"]
     created_at: str = Field(description="ISO-8601 UTC")
     started_at: Optional[str] = None
     finished_at: Optional[str] = None

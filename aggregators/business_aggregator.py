@@ -140,7 +140,7 @@ class AggregatedInsights:
     all_flags: list[DecisionGap] = field(default_factory=list)      # tous types, pour top-5 PO
     controller_summaries: list[ControllerSummary] = field(default_factory=list)
 
-    health_score: float = 100.0    # score global 0-100
+    health_score: Optional[float] = None    # score global 0-100 ; None = N/A (rien analyse)
     risk_count: int = 0
     gap_count: int = 0
     dep_count: int = 0
@@ -617,9 +617,10 @@ class BusinessAggregator:
     # -------------------------------------------------------------------------
 
     @staticmethod
-    def _compute_health(ins: AggregatedInsights) -> float:
-        if not ins.controllers:
-            return 100.0
+    def _compute_health(ins: AggregatedInsights) -> Optional[float]:
+        # Rien analyse : pas de score (un 100 serait trompeur)
+        if not ins.controllers or (ins.total_actions == 0 and ins.total_flags == 0):
+            return None
         risk_penalty = min(ins.risk_count * 3, 30)
         gap_penalty  = min(ins.gap_count  * 2, 40)
         dep_penalty  = min(ins.dep_count  * 1, 20)
@@ -642,6 +643,7 @@ class BusinessAggregator:
             total.skipped_flags += u.skipped_flags
             total.enriched_flags += u.enriched_flags
             total.retried_flags += u.retried_flags
+            total.parse_failed_flags += u.parse_failed_flags
         return total
 
 

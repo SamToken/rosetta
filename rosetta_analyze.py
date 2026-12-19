@@ -64,7 +64,7 @@ def _print_single_summary(result, model: str) -> None:
     from telemetry.performance_logger import PerformanceLogger
     ir = result.ir
     print(f"📄 4 fichiers générés")
-    print(f"🤖 {len(ir.llm_insights)} flags enrichis / {result.usage.skipped_flags if result.usage else 0} skippés")
+    print(f"🤖 {len(ir.llm_insights)} insights, dont {result.parse_failed_insights} en erreur de parsing / {result.usage.skipped_flags if result.usage else 0} skippés")
     if ir.bug_findings:
         crit = sum(1 for b in ir.bug_findings if b.severity.value == "critical")
         high = sum(1 for b in ir.bug_findings if b.severity.value == "high")
@@ -86,12 +86,13 @@ def _print_single_summary(result, model: str) -> None:
 def _print_batch_summary(batch, model: str) -> None:
     ins = batch.insights
     print()
-    print("✅ Audit terminé")
+    print("⚠️  Audit partiel" if batch.parse_failed_insights else "✅ Audit terminé")
     print(f"📁 {len(batch.php_paths)} contrôleur(s) analysé(s)")
     print(f"📂 Rapports détaillés : {batch.gaps_path.parent}/")
     print(f"📊 Audit global       : {batch.global_audit_path}")
-    print(f"🤖 {batch.total_insights} insights LLM générés au total")
-    print(f"🏥 Score de santé global : {ins.health_score}/100")
+    print(f"🤖 {batch.total_insights} insights, dont {batch.parse_failed_insights} en erreur de parsing")
+    health = "N/A" if ins.health_score is None else f"{ins.health_score}/100"
+    print(f"🏥 Score de santé global : {health}")
     print(f"🔴 CRITICAL_CORRUPTION : {ins.critical_count} flag(s) — corriger avant MEP")
     print(f"🟠 API_OVERLOAD        : {ins.overload_count} flag(s) — risque performance")
     print(f"🟡 LOGIC_GAP           : {ins.logic_gap_count} flag(s) — arbitrage PO")
@@ -229,9 +230,11 @@ def _print_remote_result(data: dict) -> None:
 
     result: dict = data.get("result") or {}
     print()
-    print("✅ Analyse terminée (mode Remote)")
+    print("⚠️  Analyse partielle (mode Remote)" if data.get("status") == "partial"
+          else "✅ Analyse terminée (mode Remote)")
     print(f"📁 {result.get('total_files', 0)} fichier(s) analysé(s)")
-    print(f"🤖 {result.get('total_insights', 0)} insight(s) LLM générés")
+    print(f"🤖 {result.get('total_insights', 0)} insights, dont "
+          f"{result.get('parse_failed_insights', 0)} en erreur de parsing")
     health = result.get("health_score")
     if health is not None:
         print(f"🏥 Score de santé : {health}/100")
@@ -299,7 +302,7 @@ def _main_remote(args) -> None:
 
     _print_remote_result(data)
 
-    if data.get("status") == "success":
+    if data.get("status") in ("success", "partial"):
         output_dir = (data.get("result") or {}).get("output_dir")
         if output_dir:
             _propose_open_reports(output_dir)

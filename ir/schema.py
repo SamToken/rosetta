@@ -359,6 +359,13 @@ class LLMInsight(BaseModel):
     grounded: bool = True
     ungrounded_terms: list[str] = Field(default_factory=list)
 
+    # True si la reponse LLM n'etait pas un JSON valide (vide, tronquee ou illisible).
+    parse_failed: bool = False
+
+    def is_parse_failed(self) -> bool:
+        """Inclut les IR anciens (sans champ parse_failed) via le marqueur historique."""
+        return self.parse_failed or "[Erreur parsing LLM]" in (self.business_rule or "")
+
 
 class BugFinding(BaseModel):
     """Bug technique détecté par la grille structurée BugEnricher (source LLM, 1 appel/fichier)."""

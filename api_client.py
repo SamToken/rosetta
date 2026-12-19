@@ -121,7 +121,7 @@ class RosettaClient:
     # ── Polling avec affichage des logs en temps réel ─────────────────────────
 
     def _poll(self, job_id: str) -> dict:
-        """GET /audit/{job_id} en boucle jusqu'à 'success' ou 'error'."""
+        """GET /audit/{job_id} en boucle jusqu'à 'success', 'partial' ou 'error'."""
         seen_logs = 0
         elapsed = 0.0
 
@@ -139,7 +139,7 @@ class RosettaClient:
                     seen_logs = len(logs)
 
                     status: str = data.get("status", "")
-                    if status in ("success", "error"):
+                    if status in ("success", "partial", "error"):
                         return data
 
                     time.sleep(self.POLL_INTERVAL)

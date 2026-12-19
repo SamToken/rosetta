@@ -158,14 +158,16 @@ class GlobalAuditGenerator:
 
         # Jauge de santé
         score = ins.health_score
-        if score >= 80:
+        if score is None:
+            health_label, health_icon = "N/A (rien analysé)", "⚪"
+        elif score >= 80:
             health_label, health_icon = "Bon", "🟢"
         elif score >= 55:
             health_label, health_icon = "Dégradé", "🟡"
         else:
             health_label, health_icon = "Critique", "🔴"
 
-        lines.append(f"### Santé fonctionnelle globale : {health_icon} {health_label} ({score}/100)")
+        lines.append(f"### Santé fonctionnelle globale : {health_icon} {health_label} ({'N/A' if score is None else f'{score}/100'})")
         lines.append("")
         lines.append("| Indicateur | Valeur |")
         lines.append("|-----------|--------|")
@@ -823,6 +825,7 @@ class GlobalAuditGenerator:
             "|----------|--------|",
             f"| Contrôleurs analysés | {len(insights.controllers) if insights else '—'} |",
             f"| Flags enrichis par LLM | {usage.enriched_flags} |",
+            f"| Flags en erreur de parsing LLM | {usage.parse_failed_flags} |",
             f"| Flags skippés (fragment minimal) | {usage.skipped_flags} |",
             f"| Tokens input | {usage.input_tokens:,} |",
             f"| Tokens output | {usage.output_tokens:,} |",

@@ -65,6 +65,10 @@ def _job_output_dir(job_id: str) -> Path:
     return base / job_id
 
 
+def _health_as_int(score: float | None) -> int | None:
+    return None if score is None else round(score)
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -167,16 +171,17 @@ async def _execute_audit_job(
         result_obj = AuditJobResult(
             total_files=len(batch.php_paths),
             total_insights=batch.total_insights,
+            parse_failed_insights=batch.parse_failed_insights,
             total_cost_usd=batch.total_cost_usd,
             processing_time_seconds=batch.processing_time_seconds,
-            health_score=getattr(batch.insights, "health_score", None),
+            health_score=_health_as_int(getattr(batch.insights, "health_score", None)),
             output_dir=str(output_dir),
             php_paths=[str(p) for p in batch.php_paths],
             files=files_summary,
         )
         _db_update_status(
             job_id,
-            "success",
+            batch.status,  # "partial" si des insights sont en erreur de parsing
             result_json=result_obj.model_dump_json(),
             finished_at=_now_iso(),
         )

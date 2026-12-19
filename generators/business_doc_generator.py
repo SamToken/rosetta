@@ -512,6 +512,7 @@ def _generate_footer(usage: TokenUsage, model: str) -> str:
         "| Métrique | Valeur |",
         "|----------|--------|",
         f"| Flags enrichis par LLM | {usage.enriched_flags} |",
+        f"| Flags en erreur de parsing LLM | {usage.parse_failed_flags} |",
         f"| Flags skippés (fragment minimal) | {usage.skipped_flags} |",
         f"| Tokens input | {usage.input_tokens:,} |",
         f"| Tokens output | {usage.output_tokens:,} |",

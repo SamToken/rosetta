@@ -193,6 +193,7 @@ class TokenUsage:
     skipped_flags: int = 0
     enriched_flags: int = 0
     retried_flags: int = 0
+    parse_failed_flags: int = 0
 
     def costs(self, model: str) -> tuple[float, float, float]:
         """Retourne (coût_input_total, coût_output, économie_cache) en dollars.
@@ -650,8 +651,12 @@ class LLMEnricher:
             self.usage.retried_flags += 1
             response, raw = call(escalated_max_tokens(budget))
 
-        self.usage.enriched_flags += 1
-        return self._parse_response(flag.id, raw)
+        insight = self._parse_response(flag.id, raw)
+        if insight.parse_failed:
+            self.usage.parse_failed_flags += 1
+        else:
+            self.usage.enriched_flags += 1
+        return insight
 
     @classmethod
     def _needs_retry(cls, response, raw: str) -> bool:
@@ -708,6 +713,7 @@ class LLMEnricher:
 
         # Tentative 1 : JSON valide
         data = self._load_strict_json(raw)
+        parse_failed = data is None
 
         # Tentative 2 : JSON tronqué par max_tokens — extraction par regex
         if data is None:
@@ -718,6 +724,7 @@ class LLMEnricher:
                 flag_id=flag_id,
                 business_rule=f"[Erreur parsing LLM] Réponse brute : {raw[:200]}",
                 confidence=0.1,
+                parse_failed=True,
             )
 
         business_rule = str(data.get("business_rule", "Aucune règle extraite")).strip()
@@ -731,4 +738,5 @@ class LLMEnricher:
             business_rule=business_rule,
             missing_context=missing,
             confidence=confidence,
+            parse_failed=parse_failed,
         )

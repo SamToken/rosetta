@@ -83,8 +83,14 @@ class SingleFileResult:
     llm_cost_usd: float
 
     @property
+    def parse_failed_insights(self) -> int:
+        return sum(1 for i in self.ir.llm_insights if i.is_parse_failed())
+
+    @property
     def status(self) -> str:
-        return "no_llm" if self.usage is None else "success"
+        if self.usage is None:
+            return "no_llm"
+        return "partial" if self.parse_failed_insights else "success"
 
 
 @dataclass
@@ -101,6 +107,15 @@ class BatchResult:
     @property
     def total_insights(self) -> int:
         return sum(len(r.ir.llm_insights) for r in self.results)
+
+    @property
+    def parse_failed_insights(self) -> int:
+        return sum(r.parse_failed_insights for r in self.results)
+
+    @property
+    def status(self) -> str:
+        """'partial' si au moins un insight est en erreur de parsing, sinon 'success'."""
+        return "partial" if self.parse_failed_insights else "success"
 
     @property
     def total_cost_usd(self) -> float:
@@ -130,7 +145,10 @@ def _update_index(memory_base: Path, meta: dict) -> None:
         controllers_str += f"... (+{len(controllers) - 3})"
     stats = meta["stats"]
     score = stats["score_sante_moyen"]
-    emoji = "🟢" if score >= 70 else ("🟡" if score >= 40 else "🔴")
+    if score is None:
+        emoji, score = "⚪", "N/A"
+    else:
+        emoji = "🟢" if score >= 70 else ("🟡" if score >= 40 else "🔴")
     contexte = meta.get("contexte") or "—"
 
     new_row = (
@@ -633,7 +651,7 @@ class AuditPipeline:
 
         failed_ids = {
             ins.flag_id for ins in ir.llm_insights
-            if "[Erreur parsing LLM]" in (ins.business_rule or "")
+            if ins.is_parse_failed()
         }
         self._p(f"   {len(ir.llm_insights)} insights chargés — {len(failed_ids)} en erreur de parsing")
 
@@ -675,14 +693,16 @@ class AuditPipeline:
                         or method_bodies.get(flag.method_name or "")
                     )
                     try:
-                        insights_map[flag_id] = enricher._ask_llm(flag, method_body, kb_context)
+                        insights_map[flag_id] = enricher._ask_llm(
+                            flag, method_body, kb_context, temperature=0
+                        )
                     except Exception as e:
                         self._p(f"  ⚠ Échec re-enrichissement {flag_id} : {e}")
 
                 ir.llm_insights = list(insights_map.values())
                 still_failed = sum(
                     1 for ins in ir.llm_insights
-                    if "[Erreur parsing LLM]" in (ins.business_rule or "")
+                    if ins.is_parse_failed()
                 )
                 self._p(f"   ✓ {len(failed_ids) - still_failed} insights récupérés")
                 if still_failed:
@@ -823,7 +843,8 @@ class AuditPipeline:
                     table_matcher=self._table_matcher,
                 )
                 ir = enricher.enrich(ir)
-                self._p(f"        ✓ {len(ir.llm_insights)} insights générés")
+                failed = sum(1 for i in ir.llm_insights if i.is_parse_failed())
+                self._p(f"        {'⚠' if failed else '✓'} {len(ir.llm_insights)} insights, dont {failed} en erreur de parsing")
                 if enricher._kb_lookup:
                     cov = enricher.coverage
                     total_ev = cov.flags_kb_resolved + cov.flags_llm_needed
