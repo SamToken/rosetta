@@ -196,7 +196,9 @@ class TokenUsage:
         coût_input_total inclut : tokens input normaux + écriture cache + lecture cache.
         économie_cache = ce qu'on aurait payé en input normal vs lecture cache.
         """
-        pricing = PRICING.get(model, PRICING["claude-sonnet-4-6"])
+        pricing = PRICING.get(model)
+        if pricing is None:  # modèle sans tarif (LLM interne Orange) : pas de coût facturé
+            return 0.0, 0.0, 0.0
         input_price      = pricing["input"]
         output_price     = pricing["output"]
         cache_read_price = pricing.get("cache_read", input_price * 0.1)
@@ -250,8 +252,8 @@ class LLMEnricher:
         kb_trust_medium: bool = False,
         table_matcher: Optional["re.Pattern"] = None,
     ):
-        import anthropic
-        self.client = anthropic.Anthropic()
+        from llm_client import make_client
+        self.client = make_client()
         self.model = model
         self.usage = TokenUsage()
         self.kb_provider = kb_provider

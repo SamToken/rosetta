@@ -11,7 +11,10 @@ if _env_path.exists():
         _line = _line.strip()
         if _line and not _line.startswith("#") and "=" in _line:
             _key, _, _val = _line.partition("=")
-            os.environ.setdefault(_key.strip(), _val.strip())
+            _val = _val.strip()
+            if len(_val) >= 2 and _val[0] == _val[-1] and _val[0] in "\"'":
+                _val = _val[1:-1]
+            os.environ.setdefault(_key.strip(), _val)
 
 
 def _require(key: str) -> str:
@@ -34,7 +37,7 @@ class Settings:
     Aucune valeur sensible n'est hardcodée.
     """
 
-    # ── Clés LLM ────────────────────────────────────────────────────────────
+    # ── Clés LLM ─────────────────────────────────────────────────────────
 
     @property
     def anthropic_api_key(self) -> str:
@@ -44,15 +47,13 @@ class Settings:
     def google_api_key(self) -> str | None:
         return os.environ.get("GOOGLE_API_KEY") or None
 
-    # ── Modèle par défaut ────────────────────────────────────────────────────
+    # ── Modèle par défaut ────────────────────────────────────────────────
 
     @property
     def default_model(self) -> str:
         return os.environ.get("ROSETTA_DEFAULT_MODEL", "claude-sonnet-4-6")
 
-    # ── Chemins opérationnels ────────────────────────────────────────────────
-
-    # ── Périmètre d'extraction PHP ───────────────────────────────────────────
+    # ── Périmètre d'extraction PHP ───────────────────────────────────────
 
     @property
     def extract_nonpublic_methods(self) -> bool:
@@ -63,6 +64,8 @@ class Settings:
         l'ancien comportement (publiques uniquement)."""
         raw = os.environ.get("ROSETTA_EXTRACT_NONPUBLIC", "true").strip().lower()
         return raw not in ("0", "false", "no", "off", "")
+
+    # ── Chemins opérationnels ────────────────────────────────────────────
 
     @property
     def kb_path(self) -> Path:
@@ -79,14 +82,22 @@ class Settings:
         raw = os.environ.get("ROSETTA_TELEMETRY", "~/rosetta-data/roi_metrics.jsonl")
         return Path(raw).expanduser()
 
-    # ── Validation au démarrage ──────────────────────────────────────────────
+    # ── Validation avant appel LLM ───────────────────────────────────────
 
     def validate_for_llm(self) -> None:
-        """Lève EnvironmentError si les variables LLM obligatoires sont absentes.
+        """Lève une erreur explicite si la configuration LLM est incomplète.
 
         Appeler avant tout appel au LLM, pas au démarrage global.
         """
-        self.anthropic_api_key  # déclenche _require()
+        try:
+            from llm_client import okapi_configured
+        except ImportError as exc:
+            raise RuntimeError(
+                "Enrichissement LLM indisponible (llm_client absent). "
+                "Utiliser --no-llm."
+            ) from exc
+        if not okapi_configured():
+            self.anthropic_api_key  # déclenche _require()
 
 
 settings = Settings()

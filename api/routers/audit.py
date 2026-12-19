@@ -5,6 +5,8 @@ Pattern :
     GET  /audit/       → liste tous les jobs
     GET  /audit/roi    → dashboard ROI (métriques cumulées)
     GET  /audit/{id}   → état d'un job
+    GET  /audit/{id}/duplicate-rules → règles métier dupliquées (recalculé depuis details/)
+    GET  /audit/{id}/config-conflicts → conflits/orphelins code↔config Oracle
 
 Les appels bloquants (AuditPipeline) sont délégués à asyncio.to_thread
 pour ne pas bloquer l'event loop.
@@ -32,9 +34,13 @@ from api.schemas import (
     AuditFileSummary,
     AuditJobResult,
     AuditStartRequest,
+    ConfigConflictResponse,
+    ConfigConflictsResponse,
+    ConfigOrphanResponse,
     DepEdge,
     DepNode,
     DependencyGraph,
+    DuplicateRuleResponse,
     FlagOut,
     JobCreatedResponse,
     JobStatusResponse,
@@ -43,6 +49,7 @@ from api.schemas import (
     ROIDayResponse,
     ROISummaryResponse,
 )
+from aggregators.business_aggregator import duplicate_rules_from_details
 from services.audit_service import AuditOptions, AuditPipeline
 
 router = APIRouter(prefix="/audit", tags=["Audit"])
@@ -459,6 +466,56 @@ async def list_job_files(job_id: str) -> list[OutputFile]:
     if output_dir is None:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' introuvable ou sans résultats.")
     return _output_files(output_dir)
+
+
+@router.get(
+    "/{job_id}/duplicate-rules",
+    response_model=list[DuplicateRuleResponse],
+    summary="Règles métier dupliquées entre contrôleurs, recalculées depuis les details/ du job",
+)
+async def get_job_duplicate_rules(job_id: str) -> list[DuplicateRuleResponse]:
+    output_dir = _get_job_output_dir(job_id)
+    if output_dir is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' introuvable ou sans résultats.")
+    details_dir = output_dir / "details"
+    if not details_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' sans répertoire details/.")
+    duplicates = await asyncio.to_thread(duplicate_rules_from_details, details_dir)
+    return [
+        DuplicateRuleResponse(
+            rule_key=d.rule_key, example_rule=d.example_rule,
+            controllers=d.controllers, count=d.count,
+        )
+        for d in duplicates
+    ]
+
+
+@router.get(
+    "/{job_id}/config-conflicts",
+    response_model=ConfigConflictsResponse,
+    summary="Conflits/orphelins code↔config Oracle (job lancé avec --oracle-config-dir)",
+)
+async def get_job_config_conflicts(job_id: str) -> ConfigConflictsResponse:
+    output_dir = _get_job_output_dir(job_id)
+    if output_dir is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' introuvable ou sans résultats.")
+    conflicts_path = output_dir / "config_conflicts.json"
+    if not conflicts_path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Job '{job_id}' lancé sans config Oracle (--oracle-config-dir).",
+        )
+    data = json.loads(conflicts_path.read_text(encoding="utf-8"))
+    return ConfigConflictsResponse(
+        conflicts=[
+            ConfigConflictResponse(**{
+                "from": c["from"], "code_targets": c["code_targets"],
+                "config_target": c["config_target"], "table": c["table"],
+            })
+            for c in data.get("conflicts", [])
+        ],
+        orphans=[ConfigOrphanResponse(**o) for o in data.get("orphans", [])],
+    )
 
 
 @router.get(

@@ -8,7 +8,7 @@ L'IR capture l'INTENTION du code, pas sa syntaxe.
 
 from datetime import datetime
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -286,6 +286,61 @@ class Relation(BaseModel):
     trouvé_dans: list[CodeRef] = Field(default_factory=list)
     semantique: str = ""
     pattern: str = ""  # "pattern_a" | "pattern_b" — trace de l'origine
+
+
+class Guard(BaseModel):
+    """Une condition portée par un chemin de contrôle (branch_path_extractor).
+
+    `raw` est le texte source exact de la condition (espaces normalisés) ;
+    `negated` indique la branche négative. `kind` distingue les prédicats
+    ordinaires des cas de switch, de `switch(true)`, du contexte de boucle et
+    des gardes synthétiques d'exception. `op`/`value` portent les disjonctions
+    `op:in` (labels empilés d'un switch). `defined_at_line`/`reassigned_after_line`
+    (A1) journalisent les assignations d'une variable locale simple pour éviter
+    les fausses contradictions.
+    """
+    raw: str
+    negated: bool = False
+    line: int
+    kind: Literal[
+        "predicate", "switch_case", "switch_true", "loop_context", "exception_path"
+    ] = "predicate"
+    op: Optional[str] = None           # ex. "in"
+    value: Optional[Any] = None        # scalaire, ou liste pour op:in
+    defined_at_line: Optional[int] = None
+    reassigned_after_line: Optional[int] = None
+
+
+class BranchPath(BaseModel):
+    """Un chemin statique d'une méthode : conjonction de gardes → terminal.
+
+    Additif, produit par `analyzers.branch_path_extractor`. Aucune erreur
+    silencieuse : ce qui n'est pas tranché est signalé (`unresolved`,
+    `final_state_unresolved_reason`, `reachability`).
+    """
+    final_state: Optional[str] = None
+    terminal_kind: Literal["return", "throw"] = "return"
+    exception_type: Optional[str] = None
+    final_state_raw: Optional[str] = None
+    final_state_unresolved_reason: Optional[str] = None  # non_literal_expression | no_extractor_match | void_return
+    return_line: int
+    guards: list[Guard] = Field(default_factory=list)
+    evidence_lines: list[int] = Field(default_factory=list)
+    calls: list[str] = Field(default_factory=list)
+    unresolved: list[str] = Field(default_factory=list)
+    fallthrough: bool = False
+    reachability: Literal[
+        "reachable", "dead_after_exhaustive", "unreachable_contradiction"
+    ] = "reachable"
+    feasibility: Literal["unknown", "infeasible"] = "unknown"
+
+
+class MethodBranchMap(BaseModel):
+    """Tous les chemins statiques d'une méthode (+ troncature A4)."""
+    method: str
+    truncated: bool = False
+    max_paths: Optional[int] = None
+    paths: list[BranchPath] = Field(default_factory=list)
 
 
 class LLMInsight(BaseModel):

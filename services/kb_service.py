@@ -207,6 +207,29 @@ class SplitResult:
     output_dir: Optional[Path] = None
 
 
+@dataclass
+class KeyCollision:
+    section: str
+    key: str
+    domains: list[str] = field(default_factory=list)
+    winning_domain: str = ""
+
+
+@dataclass
+class DuplicateCandidate:
+    domain: str
+    key: str
+    confiance: str
+
+
+@dataclass
+class DuplicateEntry:
+    section: str
+    match_type: str  # "key" (clés différentes normalisant pareil) | "label" (labels équivalents)
+    normalized: str
+    candidates: list[DuplicateCandidate] = field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Utilitaires bas niveau (module-level, sans état)
 # ---------------------------------------------------------------------------
@@ -1563,6 +1586,81 @@ class KBService:
                 if entry.get("confiance") == "high":
                     agg[0] += 1
         return [(d, h, t) for d, (h, t) in sorted(by_domain.items())]
+
+    # ── API publique : Collisions de clé entre domaines ───────────────────────
+
+    def detect_key_collisions(self) -> list[KeyCollision]:
+        """Détecte les clés présentes dans plusieurs fichiers domaine pour la même section.
+
+        ``_load_kb_dir()`` fusionne les fichiers domaine par ``dict.update()``
+        par section — en cas de collision, le dernier fichier par ordre
+        alphabétique écrase silencieusement le précédent. Cette méthode rend
+        le problème observable sans changer ce comportement de fusion.
+        """
+        if not self.kb_path.is_dir():
+            return []
+        owners: dict[tuple[str, str], list[str]] = {}
+        for yaml_file in sorted(self.kb_path.glob("*.yaml")):
+            if yaml_file.name == "_global.yaml":
+                continue
+            data = self._read_file(yaml_file)
+            for section, bucket in self._buckets(data):
+                for key in bucket:
+                    owners.setdefault((section, str(key)), []).append(yaml_file.stem)
+        collisions = [
+            KeyCollision(section=section, key=key, domains=domains, winning_domain=domains[-1])
+            for (section, key), domains in owners.items()
+            if len(domains) > 1
+        ]
+        return sorted(collisions, key=lambda c: (c.section, c.key))
+
+    # ── API publique : Doublons sémantiques entre domaines ─────────────────────
+
+    def find_duplicate_entries(self) -> list[DuplicateEntry]:
+        """Détecte des entrées probablement dupliquées sous des clés différentes.
+
+        Deux critères, indépendants des collisions de clé exacte (voir
+        ``detect_key_collisions``) : même clé après ``normalize_token()``
+        (variantes de casse/quotes) ou même ``label`` normalisé, à travers les
+        fichiers domaine. Ne fusionne jamais automatiquement — ce sont des
+        candidats pour arbitrage PO, pas une fusion sûre à faire seul.
+        """
+        if not self.kb_path.is_dir():
+            return []
+        by_key: dict[tuple[str, str], list[DuplicateCandidate]] = {}
+        by_label: dict[tuple[str, str], list[DuplicateCandidate]] = {}
+        for yaml_file in sorted(self.kb_path.glob("*.yaml")):
+            if yaml_file.name == "_global.yaml":
+                continue
+            domain = yaml_file.stem
+            data = self._read_file(yaml_file)
+            for section, bucket in self._buckets(data):
+                for key, entry in bucket.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    conf = entry.get("confiance", "inferred")
+                    cand = DuplicateCandidate(domain=domain, key=str(key), confiance=conf)
+                    norm_key = normalize_token(str(key))
+                    by_key.setdefault((section, norm_key), []).append(cand)
+                    label = entry.get("label")
+                    if label:
+                        norm_label = re.sub(r"[^\w\s]", "", str(label).lower()).strip()
+                        norm_label = re.sub(r"\s+", " ", norm_label)
+                        if norm_label:
+                            by_label.setdefault((section, norm_label), []).append(cand)
+
+        duplicates: list[DuplicateEntry] = []
+        for (section, norm_key), candidates in by_key.items():
+            if len({c.key for c in candidates}) > 1:
+                duplicates.append(DuplicateEntry(
+                    section=section, match_type="key", normalized=norm_key, candidates=candidates,
+                ))
+        for (section, norm_label), candidates in by_label.items():
+            if len({c.key for c in candidates}) > 1:
+                duplicates.append(DuplicateEntry(
+                    section=section, match_type="label", normalized=norm_label, candidates=candidates,
+                ))
+        return sorted(duplicates, key=lambda d: (d.section, d.match_type, d.normalized))
 
     # ── API publique : Suppression ────────────────────────────────────────────
 

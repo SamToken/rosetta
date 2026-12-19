@@ -142,6 +142,36 @@ class SearchResultResponse(BaseModel):
     nom: str
     label: str
     confiance: str
+    score: float = 0.0
+
+
+class KeyCollisionResponse(BaseModel):
+    """Clé présente dans plusieurs fichiers domaine pour la même section.
+
+    ``winning_domain`` est le domaine dont la valeur l'emporte silencieusement
+    dans la vue fusionnée (dernier fichier par ordre alphabétique) — exposé
+    pour que le PO sache laquelle des versions il consulte réellement.
+    """
+
+    section: str
+    key: str
+    domains: list[str]
+    winning_domain: str
+
+
+class DuplicateCandidateResponse(BaseModel):
+    domain: str
+    key: str
+    confiance: str
+
+
+class DuplicateEntryResponse(BaseModel):
+    """Groupe d'entrées probablement dupliquées sous des clés différentes."""
+
+    section: str
+    match_type: str = Field(description="key | label")
+    normalized: str
+    candidates: list[DuplicateCandidateResponse]
 
 
 class KBEntryResponse(BaseModel):
@@ -392,3 +422,36 @@ class DependencyGraph(BaseModel):
 
     nodes: list[DepNode]
     edges: list[DepEdge]
+
+
+class DuplicateRuleResponse(BaseModel):
+    """Règle métier identique détectée dans plusieurs contrôleurs d'un job."""
+
+    rule_key: str
+    example_rule: str
+    controllers: list[str]
+    count: int
+
+
+class ConfigConflictResponse(BaseModel):
+    """Transition où code et config Oracle divergent (même départ, cible différente)."""
+
+    from_: str = Field(alias="from")
+    code_targets: list[str]
+    config_target: str
+    table: str
+
+    model_config = {"populate_by_name": True}
+
+
+class ConfigOrphanResponse(BaseModel):
+    """Ligne de config Oracle dont la clé n'apparaît dans aucun fichier analysé."""
+
+    table: str
+    cle: str
+    label: str
+
+
+class ConfigConflictsResponse(BaseModel):
+    conflicts: list[ConfigConflictResponse]
+    orphans: list[ConfigOrphanResponse]

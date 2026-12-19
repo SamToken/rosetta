@@ -159,8 +159,8 @@ class BugEnricher:
         kb_provider: Optional["KBContextProvider"] = None,
         table_matcher: Optional["re.Pattern"] = None,
     ):
-        import anthropic
-        self.client = anthropic.Anthropic()
+        from llm_client import make_client
+        self.client = make_client()
         self.model = model
         self.usage = TokenUsage()
         self.kb_provider = kb_provider

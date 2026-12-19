@@ -19,6 +19,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from generators.model_info import pricing_for, model_line
 from aggregators.business_aggregator import AggregatedInsights, DecisionGap, CriticalMethod, ImpactRow, CodeDivergence
 from analyzers.llm_enricher import TokenUsage, PRICING
 
@@ -140,9 +141,10 @@ class GlobalAuditGenerator:
         if insights.total_usage and model:
             lines.extend(self._section_cost_report(insights.total_usage, model, insights))
 
+        no_llm = not (insights.total_usage and model)
         signature = (
-            "\n*Rapport généré par **Rosetta** — outil d'audit statique PHP développé par Samah Toutouh*\n"
-            "*Analyse déterministe · Zéro donnée externalisée · Compatible PHP 7.3*"
+            "\n*Rapport généré par **Rosetta** — outil d'audit  PHP développé par Samah Toutouh*\n"
+            f"*{privacy_line(model, no_llm=no_llm)} · Compatible PHP 7.3*"
         )
 
         return "\n".join(lines) + signature
@@ -811,10 +813,7 @@ class GlobalAuditGenerator:
     # =========================================================================
 
     def _section_cost_report(self, usage: TokenUsage, model: str, insights: "AggregatedInsights" = None) -> list[str]:
-        pricing = PRICING.get(model, PRICING["claude-sonnet-4-6"])
-        input_cost, output_cost, cache_economy = usage.costs(model)
-        total_cost = input_cost + output_cost
-        cache_saved = (usage.cache_read_tokens / 1_000_000) * pricing["input"] * 0.9
+        pricing = PRICING.get(model)  # None = modèle sans tarif (LLM interne Orange)
         cache_active = usage.cache_read_tokens > 0
 
         lines = [
@@ -829,11 +828,16 @@ class GlobalAuditGenerator:
             f"| Tokens output | {usage.output_tokens:,} |",
             f"| Tokens écrits en cache | {usage.cache_creation_tokens:,} |",
             f"| Tokens lus depuis cache | {usage.cache_read_tokens:,} |",
-            f"| **Coût total estimé** | **${total_cost:.4f}** |",
-            f"| **Économie cache** | **${cache_saved:.4f}** |",
-            "",
-            f"*Modèle : {model} | Input ${pricing['input']:.2f}/1M · Output ${pricing['output']:.2f}/1M"
-            f" | Cache actif : {'oui' if cache_active else 'non'}*",
-            "",
         ]
+
+        if pricing:
+            input_cost, output_cost, _cache_economy = usage.costs(model)
+            total_cost = input_cost + output_cost
+            cache_saved = (usage.cache_read_tokens / 1_000_000) * pricing["input"] * 0.9
+            lines += [
+                f"| **Coût total estimé** | **${total_cost:.4f}** |",
+                f"| **Économie cache** | **${cache_saved:.4f}** |",
+            ]
+
+        lines += ["", f"*{model_line(model, cache_active)}*", ""]
         return lines

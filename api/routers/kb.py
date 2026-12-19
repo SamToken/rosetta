@@ -10,6 +10,8 @@ Endpoints lecture :
     GET /kb/export/markdown
     GET /kb/export/prompt
     GET /kb/export/human
+    GET /kb/conflicts/domains
+    GET /kb/conflicts/duplicates
 
 Endpoints écriture :
     POST /kb/capture
@@ -35,8 +37,10 @@ from api.schemas import (
     CaptureRequest,
     CaptureResponse,
     DeleteKBEntryResponse,
+    DuplicateEntryResponse,
     KBEntryResponse,
     KBStatsResponse,
+    KeyCollisionResponse,
     LookupResponse,
     PendingItemResponse,
     ReclassifyRequest,
@@ -177,6 +181,42 @@ async def list_domains(svc: KBServiceDep) -> list[str]:
                 if d and d != "—":
                     domains.add(d)
     return sorted(domains)
+
+
+@router.get(
+    "/conflicts/domains",
+    response_model=list[KeyCollisionResponse],
+    summary="Clés présentes dans plusieurs fichiers domaine pour la même section",
+)
+async def get_domain_collisions(svc: KBServiceDep) -> list[KeyCollisionResponse]:
+    collisions = await asyncio.to_thread(svc.detect_key_collisions)
+    return [
+        KeyCollisionResponse(
+            section=c.section, key=c.key, domains=c.domains, winning_domain=c.winning_domain,
+        )
+        for c in collisions
+    ]
+
+
+@router.get(
+    "/conflicts/duplicates",
+    response_model=list[DuplicateEntryResponse],
+    summary="Entrées probablement dupliquées sous des clés différentes (clé ou label proches)",
+)
+async def get_duplicate_entries(svc: KBServiceDep) -> list[DuplicateEntryResponse]:
+    duplicates = await asyncio.to_thread(svc.find_duplicate_entries)
+    return [
+        DuplicateEntryResponse(
+            section=d.section,
+            match_type=d.match_type,
+            normalized=d.normalized,
+            candidates=[
+                {"domain": c.domain, "key": c.key, "confiance": c.confiance}
+                for c in d.candidates
+            ],
+        )
+        for d in duplicates
+    ]
 
 
 @router.get(

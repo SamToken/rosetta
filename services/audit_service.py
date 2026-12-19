@@ -14,6 +14,7 @@ import shutil
 import sys
 import threading
 import time
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -58,7 +59,14 @@ class AuditOptions:
     def __post_init__(self) -> None:
         if not self.no_llm:
             from config import settings
-            settings.validate_for_llm()  # lève EnvironmentError si ANTHROPIC_API_KEY absent
+            settings.validate_for_llm()
+            try:
+                import llm_client
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Enrichissement LLM indisponible (llm_client absent). Utiliser --no-llm."
+                ) from exc
+            self.model = llm_client.effective_model(self.model)  # lève EnvironmentError si ANTHROPIC_API_KEY absent
 
 
 @dataclass
@@ -380,6 +388,7 @@ class AuditPipeline:
     ) -> "AuditPipeline":
         """Clone léger partageant les ressources lourdes (read-only) du parent."""
         worker: AuditPipeline = cls.__new__(cls)
+        worker.__dict__.update(parent.__dict__)
         worker.options = parent.options
         worker._p = progress
         worker._call_graph = parent._call_graph      # read-only après setup()
@@ -501,6 +510,32 @@ class AuditPipeline:
             views_out.write_text(ViewsReportGenerator().generate(reports), encoding="utf-8")
             xss = sum(r.unescaped_outputs for r in reports)
             self._p(f"   ✓ {views_out} ({len(reports)} vues, {xss} sorties non échappées)")
+
+        # Conflits/orphelins config↔code Oracle (#1.3b) — seulement si --oracle-config.
+        # Recalculé depuis les IR déjà en mémoire (pas de relecture disque).
+        if self._config_crossref:
+            from analyzers.config_crossref import collect_code_tokens, detect_conflicts, to_relations
+            code_rels: list[dict] = []
+            for ir in all_irs:
+                try:
+                    code_rels.extend(json.loads(ir.to_json()).get("relations", []))
+                except Exception:
+                    pass
+            cfg_rels = to_relations(self._config_crossref.config_rows)
+            conflicts = detect_conflicts(code_rels, cfg_rels)
+            tokens = collect_code_tokens(all_irs, extra_json_dir=details_dir)
+            orphans = [
+                {"table": r.table, "cle": r.cle, "label": r.label or ""}
+                for r in self._config_crossref.config_rows
+                if r.cle not in tokens
+            ]
+            conflicts_out = output_dir / "config_conflicts.json"
+            conflicts_out.write_text(
+                json.dumps({"conflicts": conflicts, "orphans": orphans}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            suffix = f" — ⚠ {len(conflicts)} conflit(s) code↔config" if conflicts else ""
+            self._p(f"   ✓ {conflicts_out}{suffix}")
 
         return BatchResult(
             php_paths=php_files,

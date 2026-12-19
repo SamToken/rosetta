@@ -10,8 +10,10 @@ extrait la logique transverse selon trois axes :
 Produit un AggregatedInsights utilisé par GlobalAuditGenerator.
 """
 
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 from ir.schema import IRSchema, Flag, ImpactCategory, LLMInsight
 from analyzers.llm_enricher import TokenUsage
@@ -645,6 +647,39 @@ class BusinessAggregator:
 # =============================================================================
 # Helpers
 # =============================================================================
+
+def duplicate_rules_from_details(details_dir: Path) -> list[DuplicateRule]:
+    """Recalcule les règles dupliquées depuis les JSON ``details/*_business_logic.json``
+    d'un job déjà terminé, sans ré-instancier ``IRSchema`` — relit juste les
+    champs nécessaires (``metadata.controller_name``, ``llm_insights[].business_rule``)
+    et réapplique le même algorithme que ``BusinessAggregator._find_duplicate_rules``.
+    """
+    key_map: dict[str, list[tuple[str, str]]] = {}
+    for json_file in sorted(details_dir.glob("*_business_logic.json")):
+        try:
+            data = json.loads(json_file.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        controller = (data.get("metadata") or {}).get("controller_name", json_file.stem)
+        for insight in data.get("llm_insights", []):
+            rule = insight.get("business_rule", "")
+            if not rule or rule.startswith("[Erreur"):
+                continue
+            key = _normalize_rule(rule)
+            key_map.setdefault(key, []).append((controller, rule))
+
+    duplicates = []
+    for key, occurrences in key_map.items():
+        controllers = list({c for c, _ in occurrences})
+        if len(controllers) >= 2:
+            duplicates.append(DuplicateRule(
+                rule_key=key,
+                example_rule=occurrences[0][1],
+                controllers=controllers,
+                count=len(controllers),
+            ))
+    return sorted(duplicates, key=lambda d: d.count, reverse=True)
+
 
 def _normalize_rule(rule: str) -> str:
     """Clé de normalisation pour détecter des règles similaires."""
