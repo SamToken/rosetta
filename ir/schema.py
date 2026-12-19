@@ -367,6 +367,9 @@ class LLMInsight(BaseModel):
         return self.parse_failed or "[Erreur parsing LLM]" in (self.business_rule or "")
 
 
+BUG_GRID_INCOMPLETE_LABEL = "grille incomplète (réponse tronquée)"
+
+
 class BugFinding(BaseModel):
     """Bug technique détecté par la grille structurée BugEnricher (source LLM, 1 appel/fichier)."""
     category: BugCategory
@@ -414,6 +417,20 @@ class IRSchema(BaseModel):
     # Méthodes utilitaires
     # ==========================================================================
     
+    def bug_check_label(self) -> str:
+        """Resume de la grille de bugs ; chaine vide si elle n'a pas ete lancee.
+
+        "grille incomplete" est distinct de "0 bug" : la reponse du LLM n'a pas pu etre lue.
+        """
+        if self.bug_check_status is None:
+            return ""
+        count = len(self.bug_findings)
+        if self.bug_check_status == "incomplete":
+            if count:
+                return f"{BUG_GRID_INCOMPLETE_LABEL} — {count} bug(s) sur les parties exploitables"
+            return BUG_GRID_INCOMPLETE_LABEL
+        return f"{count} bug(s)"
+
     def to_json(self, indent: int = 2) -> str:
         """Exporte l'IR en JSON."""
         return self.model_dump_json(indent=indent)

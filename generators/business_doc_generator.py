@@ -423,7 +423,10 @@ class BusinessDocGenerator:
         lines.append(f"# {controller}Controller — Zones à valider")
         bug_count = len(ir.bug_findings)
         kb_bug_count = len(kb_bugs) if kb_bugs else 0
-        bug_suffix = f" | {bug_count} bug(s) techniques" if bug_count else ""
+        if ir.bug_check_status == "incomplete":
+            bug_suffix = f" | {ir.bug_check_label()}"
+        else:
+            bug_suffix = f" | {bug_count} bug(s) techniques" if bug_count else ""
         kb_bug_suffix = f" | {kb_bug_count} bug(s) KB" if kb_bug_count else ""
         lines.append(f"Généré le : {now} | {len(ir.flags)} flags | {len(ir.llm_insights)} insights LLM{bug_suffix}{kb_bug_suffix}")
         lines.append("")
@@ -476,6 +479,12 @@ class BusinessDocGenerator:
             lines.append("")
 
         # Section bugs techniques (si --bug-check a été lancé)
+        if ir.bug_check_status == "incomplete":
+            lines.append(
+                f"> ⚠ **Bugs techniques** : {ir.bug_check_label()}. "
+                "L'absence de bug n'est pas établie pour la partie non lue."
+            )
+            lines.append("")
         if ir.bug_findings:
             lines.append(format_bug_findings_md(ir.bug_findings))
 

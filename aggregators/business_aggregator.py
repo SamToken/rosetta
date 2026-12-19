@@ -155,6 +155,10 @@ class AggregatedInsights:
 
     total_usage: Optional[TokenUsage] = None
 
+    bug_grid_run: int = 0                                    # contrôleurs dont la grille de bugs a été lancée
+    bug_grid_incomplete: list = field(default_factory=list)  # contrôleurs dont la grille est incomplète
+    bug_findings_total: int = 0
+
 
 # =============================================================================
 # Agrégateur
@@ -197,6 +201,12 @@ class BusinessAggregator:
             len([f for f in ir.flags if f.type == "unmapped_dep"]) for ir in irs
         )
         result.health_score = self._compute_health(result)
+
+        result.bug_grid_run = sum(1 for ir in irs if ir.bug_check_status)
+        result.bug_grid_incomplete = [
+            ir.metadata.controller_name for ir in irs if ir.bug_check_status == "incomplete"
+        ]
+        result.bug_findings_total = sum(len(ir.bug_findings) for ir in irs)
 
         result.critical_count = sum(
             1 for f in result.all_flags if f.impact_category == ImpactCategory.CRITICAL_CORRUPTION.value

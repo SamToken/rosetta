@@ -885,10 +885,13 @@ class AuditPipeline:
                 bug_cost = bug_enricher.usage.total_cost(opts.model)
                 crit = sum(1 for b in ir.bug_findings if b.severity.value == "critical")
                 high = sum(1 for b in ir.bug_findings if b.severity.value == "high")
-                self._p(
-                    f"        ✓ {len(ir.bug_findings)} bug(s) "
-                    f"— 🔴{crit} critical / 🟠{high} high | ~${bug_cost:.4f}"
-                )
+                if ir.bug_check_status == "incomplete":
+                    self._p(f"        ⚠ {ir.bug_check_label()} | ~${bug_cost:.4f}")
+                else:
+                    self._p(
+                        f"        ✓ {len(ir.bug_findings)} bug(s) "
+                        f"— 🔴{crit} critical / 🟠{high} high | ~${bug_cost:.4f}"
+                    )
             except Exception as exc:
                 self._p(f"        ⚠ Grille bugs échouée : {exc}")
         elif opts.bug_check and opts.no_llm:

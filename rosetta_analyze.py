@@ -65,7 +65,9 @@ def _print_single_summary(result, model: str) -> None:
     ir = result.ir
     print(f"📄 4 fichiers générés")
     print(f"🤖 {len(ir.llm_insights)} insights, dont {result.parse_failed_insights} en erreur de parsing / {result.usage.skipped_flags if result.usage else 0} skippés")
-    if ir.bug_findings:
+    if ir.bug_check_status == "incomplete":
+        print(f"⚠️  {ir.bug_check_label()}")
+    elif ir.bug_findings:
         crit = sum(1 for b in ir.bug_findings if b.severity.value == "critical")
         high = sum(1 for b in ir.bug_findings if b.severity.value == "high")
         print(f"🐛 {len(ir.bug_findings)} bug(s) techniques — 🔴{crit} critical / 🟠{high} high")

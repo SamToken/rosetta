@@ -19,6 +19,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from ir.schema import BUG_GRID_INCOMPLETE_LABEL
 from generators.model_info import pricing_for, model_line
 from aggregators.business_aggregator import AggregatedInsights, DecisionGap, CriticalMethod, ImpactRow, CodeDivergence
 from analyzers.llm_enricher import TokenUsage, PRICING
@@ -178,7 +179,19 @@ class GlobalAuditGenerator:
         lines.append(f"| Services tiers non documentés | {ins.dep_count} |")
         identified = self._count_identified_rules(ins.all_flags)
         lines.append(f"| Règles métier identifiées par reverse engineering | {identified} |")
+        if ins.bug_grid_run:
+            lines.append(f"| Bugs techniques détectés (grille) | {ins.bug_findings_total} |")
+            if ins.bug_grid_incomplete:
+                lines.append(
+                    f"| Grilles de bugs incomplètes | {len(ins.bug_grid_incomplete)} / {ins.bug_grid_run} |"
+                )
         lines.append("")
+        if ins.bug_grid_incomplete:
+            lines.append(
+                f"> ⚠ {BUG_GRID_INCOMPLETE_LABEL} : {', '.join(ins.bug_grid_incomplete)}. "
+                "L'absence de bug n'est pas établie pour ces contrôleurs."
+            )
+            lines.append("")
         if identified > 0:
             lines.append(
                 f"> {identified} règle(s) implicite(s) ont été identifiées depuis le code source "
