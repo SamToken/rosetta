@@ -2,6 +2,12 @@
 
 `make_client()` retourne un objet exposant `.messages.create(...)` au format Anthropic.
 Ordre par defaut : openrama -> okapi -> anthropic (surchargeable via LLM_PROVIDERS).
+
+Variables optionnelles (OpenRama uniquement ; Anthropic inchange) :
+- ROSETTA_LLM_MAX_TOKENS (defaut 2500) : plancher de max_tokens envoye a OpenRama.
+- OPENRAMA_DISABLE_THINKING (defaut false) : ajoute chat_template_kwargs.enable_thinking=false
+  au payload. Champ dependant du serveur (vLLM/template) : il peut etre ignore.
+Variable de retry (enrichissement) : ROSETTA_LLM_MAX_TOKENS_CAP (defaut 8000), voir escalated_max_tokens().
 """
 import logging
 import os
@@ -22,6 +28,21 @@ _TRACE_FILE = os.path.expanduser(
 
 def _has(*keys: str) -> bool:
     return all(os.environ.get(k, "").strip() for k in keys)
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, "").strip())
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
 
 
 def openrama_configured() -> bool:
@@ -67,13 +88,16 @@ class _OpenAICompatMessages:
     """Backend generique /chat/completions, expose l'interface Anthropic `.create()`."""
 
     def __init__(self, *, base_url, path, get_token, reset_token=None,
-                 model_override=None, flatten_system=False, timeout=120):
+                 model_override=None, flatten_system=False, timeout=120,
+                 min_max_tokens=None, extra_payload=None):
         self._url = f"{base_url.strip().rstrip('/')}{path}"
         self._get_token = get_token
         self._reset_token = reset_token
         self._model_override = model_override
         self._flatten = flatten_system
         self._timeout = timeout
+        self._min_max_tokens = min_max_tokens
+        self._extra_payload = extra_payload or {}
 
     def _post(self, payload: dict) -> httpx.Response:
         return httpx.post(
@@ -86,11 +110,14 @@ class _OpenAICompatMessages:
     def create(self, *, model: str, max_tokens: int, system, messages: list,
                temperature=None, **_ignored):
         sys_content = _flatten_system(system) if self._flatten else system
+        # Plancher de budget (OpenRama) : le modele de raisonnement consomme aussi ce budget.
+        effective_max = max(max_tokens, self._min_max_tokens or 0)
         payload = {
             "model": self._model_override or model,
-            "max_tokens": max_tokens,
+            "max_tokens": effective_max,
             "messages": [{"role": "system", "content": sys_content}, *_normalize_messages(messages)],
         }
+        payload.update(self._extra_payload)
         if temperature is not None:
             payload["temperature"] = temperature
         resp = self._post(payload)
@@ -116,6 +143,7 @@ class _OpenAICompatMessages:
             model=data.get("model") or payload["model"],
             content=[SimpleNamespace(text=text)],
             finish_reason=choice.get("finish_reason"),
+            max_tokens_used=effective_max,
             content_chars=len(text),
             reasoning_chars=len(reasoning if isinstance(reasoning, str) else str(reasoning)),
             usage=SimpleNamespace(
@@ -135,6 +163,12 @@ def _build_openrama():
         get_token=lambda: token,           # token statique, pas de refresh
         model_override=os.environ["OPENRAMA_MODEL"].strip(),
         flatten_system=True,
+        min_max_tokens=_env_int("ROSETTA_LLM_MAX_TOKENS", 2500),
+        # Depend du serveur (vLLM/template du modele) : peut etre ignore sans erreur.
+        extra_payload=(
+            {"chat_template_kwargs": {"enable_thinking": False}}
+            if _env_bool("OPENRAMA_DISABLE_THINKING") else None
+        ),
     )
 
 
@@ -160,6 +194,7 @@ class _AnthropicBackend:
         self._client = None
 
     def create(self, **kwargs):
+        kwargs.pop("temperature", None)  # comportement Anthropic historique conserve
         if self._client is None:
             import anthropic
             self._client = anthropic.Anthropic()
@@ -181,6 +216,11 @@ def _build_backends() -> list[tuple[str, object]]:
         elif name == "anthropic" and os.environ.get("ANTHROPIC_API_KEY", "").strip():
             backends.append((name, _AnthropicBackend()))
     return backends
+
+
+def escalated_max_tokens(current: int) -> int:
+    """Budget double pour le retry, plafonne par ROSETTA_LLM_MAX_TOKENS_CAP (defaut 8000)."""
+    return min(current * 2, max(_env_int("ROSETTA_LLM_MAX_TOKENS_CAP", 8000), current))
 
 
 def any_backend_configured() -> bool:

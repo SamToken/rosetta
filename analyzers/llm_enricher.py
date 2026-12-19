@@ -377,7 +377,7 @@ class LLMEnricher:
                     self._schema_trunc_recovered += 1
 
             try:
-                insight = self._ask_llm(flag, method_body, flag_ctx, kb_medium_ctx)
+                insight = self._ask_llm(flag, method_body, flag_ctx, kb_medium_ctx, temperature=0)
                 self._apply_grounding_guard(insight, flag, method_body)
                 ir.llm_insights.append(insight)
             except Exception as e:
@@ -610,9 +610,11 @@ class LLMEnricher:
         method_body: Optional[str] = None,
         kb_context: str = "",
         kb_medium_context: str = "",
+        temperature: Optional[float] = None,
     ) -> LLMInsight:
         user_message = self._build_prompt(flag, method_body, kb_context, kb_medium_context)
 
+        extra = {} if temperature is None else {"temperature": temperature}
         response = self.client.messages.create(
             model=self.model,
             max_tokens=450,
@@ -622,6 +624,7 @@ class LLMEnricher:
                 "cache_control": {"type": "ephemeral"},
             }],
             messages=[{"role": "user", "content": user_message}],
+            **extra,
         )
 
         # Comptabiliser les tokens
