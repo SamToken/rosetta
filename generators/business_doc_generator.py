@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from typing import Optional
 from ir.schema import IRSchema, Flag, LLMInsight, BugSeverity
-from analyzers.llm_enricher import TokenUsage, PRICING
+from analyzers.llm_enricher import TokenUsage, PRICING, COST_UNKNOWN_LABEL
 from analyzers.bug_enricher import format_bug_findings_md
 from generators.code_citations import cite_md
 from generators.migration_recipes import RecipeBook
@@ -509,10 +509,12 @@ class BusinessDocGenerator:
 # =============================================================================
 
 def _generate_footer(usage: TokenUsage, model: str) -> str:
-    pricing = PRICING.get(model, PRICING["claude-sonnet-4-6"])
-    input_cost, output_cost, cache_economy = usage.costs(model)
-    total_cost = input_cost + output_cost
-    cache_saved_cost = (usage.cache_read_tokens / 1_000_000) * pricing["input"] * 0.9
+    pricing = PRICING.get(model)  # None : pas de tarif connu, jamais de tarif par defaut
+    if pricing:
+        cache_saved = f"${(usage.cache_read_tokens / 1_000_000) * pricing['input'] * 0.9:.4f}"
+        price_label = f"Input ${pricing['input']:.2f}/1M · Output ${pricing['output']:.2f}/1M"
+    else:
+        cache_saved, price_label = COST_UNKNOWN_LABEL, "Tarification : n/a"
     cache_active = usage.cache_read_tokens > 0
 
     lines = [
@@ -527,11 +529,11 @@ def _generate_footer(usage: TokenUsage, model: str) -> str:
         f"| Tokens output | {usage.output_tokens:,} |",
         f"| Tokens écrits en cache | {usage.cache_creation_tokens:,} |",
         f"| Tokens lus depuis cache | {usage.cache_read_tokens:,} |",
-        f"| **Coût estimé** | **${total_cost:.4f}** |",
-        f"| **Économie cache** | **${cache_saved_cost:.4f}** |",
+        f"| **Coût estimé** | **{usage.cost_label(model)}** |",
+        f"| **Économie cache** | **{cache_saved}** |",
         "",
         f"*Modèle : {model or 'inconnu'} "
-        f"| Input ${pricing['input']:.2f}/1M · Output ${pricing['output']:.2f}/1M"
+        f"| {price_label}"
         f" | Cache actif : {'oui' if cache_active else 'non — system prompt < 1024 tokens ?'}*",
         "",
     ]

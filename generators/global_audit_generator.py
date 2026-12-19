@@ -22,7 +22,7 @@ from typing import Optional
 from ir.schema import BUG_GRID_INCOMPLETE_LABEL
 from generators.model_info import pricing_for, model_line
 from aggregators.business_aggregator import AggregatedInsights, DecisionGap, CriticalMethod, ImpactRow, CodeDivergence
-from analyzers.llm_enricher import TokenUsage, PRICING
+from analyzers.llm_enricher import TokenUsage, PRICING, COST_UNKNOWN_LABEL
 
 _TECHNICAL_NOISE = [r'\$_POST', r'\bmd5\b', r'SELECT\s*\*']
 _PRIORITY_KEYWORDS: tuple = ()
@@ -854,6 +854,8 @@ class GlobalAuditGenerator:
                 f"| **Coût total estimé** | **${total_cost:.4f}** |",
                 f"| **Économie cache** | **${cache_saved:.4f}** |",
             ]
+        else:
+            lines.append(f"| **Coût total estimé** | **{COST_UNKNOWN_LABEL}** |")
 
         lines += ["", f"*{model_line(model, cache_active)}*", ""]
         return lines

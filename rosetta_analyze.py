@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from analyzers.llm_enricher import COST_UNKNOWN_LABEL
 from services.audit_service import AuditOptions, AuditPipeline, do_archive, generate_archive_name
 
 
@@ -39,9 +40,12 @@ def _print_usage_summary(usage, model: str) -> None:
     if not usage:
         print("💰 Coût LLM : $0.00 (--no-llm)")
         return
-    total = usage.total_cost(model)
+    if not usage.cost_known(model):
+        print(f"💰 Coût LLM : {COST_UNKNOWN_LABEL} (aucun tarif pour « {model} ») "
+              f"— {usage.input_tokens:,} tokens in / {usage.output_tokens:,} out")
+        return
     _, _, cache_economy = usage.costs(model)
-    print(f"💰 Coût LLM estimé : ${total:.4f}")
+    print(f"💰 Coût LLM estimé : {usage.cost_label(model)}")
     if usage.cache_read_tokens:
         print(f"⚡ Tokens cache : {usage.cache_read_tokens:,} (économie : ~${cache_economy:.4f})")
 
@@ -105,13 +109,19 @@ def _print_batch_summary(batch, model: str) -> None:
         print("💰 Coût LLM : $0.00 (--no-llm)")
 
 
-def _build_single_meta(result, args) -> dict:
+def _meta_cost(usage, model: str, cost_usd: float) -> str:
+    if usage is not None and not usage.cost_known(model):
+        return COST_UNKNOWN_LABEL
+    return f"${cost_usd:.4f}" if cost_usd else "$0.00"
+
+
+def _build_single_meta(result, args, model: str) -> dict:
     ir = result.ir
     gap_count = len([f for f in ir.flags if f.type == "missing_branch"])
     dep_count = len([f for f in ir.flags if f.type == "unmapped_dep"])
     risk_count = len([f for f in ir.flags if f.type == "security_risk"])
     health = max(0.0, round(100.0 - risk_count * 3 - gap_count * 4 - dep_count * 2, 1))
-    cost_str = f"${result.llm_cost_usd:.4f}" if result.llm_cost_usd else "$0.00"
+    cost_str = _meta_cost(result.usage, model, result.llm_cost_usd)
     return {
         "date": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
         "contexte": args.contexte,
@@ -122,15 +132,15 @@ def _build_single_meta(result, args) -> dict:
             "score_sante_moyen": health,
             "cout_llm": cost_str,
         },
-        "modele": "--no-llm" if args.no_llm else args.model,
+        "modele": "--no-llm" if args.no_llm else model,
         "mode": "--no-llm" if args.no_llm else "llm",
         "fichiers_analyses": [str(result.php_path)],
     }
 
 
-def _build_batch_meta(batch, args) -> dict:
+def _build_batch_meta(batch, args, model: str) -> dict:
     ins = batch.insights
-    cost_str = f"${batch.total_cost_usd:.4f}" if batch.total_cost_usd else "$0.00"
+    cost_str = _meta_cost(ins.total_usage, model, batch.total_cost_usd)
     return {
         "date": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
         "contexte": args.contexte,
@@ -141,7 +151,7 @@ def _build_batch_meta(batch, args) -> dict:
             "score_sante_moyen": ins.health_score,
             "cout_llm": cost_str,
         },
-        "modele": "--no-llm" if args.no_llm else args.model,
+        "modele": "--no-llm" if args.no_llm else model,
         "mode": "--no-llm" if args.no_llm else "llm",
         "fichiers_analyses": [str(p) for p in batch.php_paths],
     }
@@ -387,10 +397,10 @@ def main() -> None:
         result = pipeline.run_single(php_files[0], output_dir)
         print()
         print("✅ Analyse terminée")
-        _print_single_summary(result, args.model)
+        _print_single_summary(result, options.model)
 
         if args.archive:
-            meta = _build_single_meta(result, args)
+            meta = _build_single_meta(result, args, options.model)
             archive_name = generate_archive_name(meta["controleurs"])
             archive_dir = do_archive(output_dir, archive_name, meta)
             print(f"📦 Archivé → {archive_dir}")
@@ -412,10 +422,10 @@ def main() -> None:
 
     # ── Mode batch ───────────────────────────────────────────────────────────
     batch = pipeline.run_batch(php_files, output_dir)
-    _print_batch_summary(batch, args.model)
+    _print_batch_summary(batch, options.model)
 
     if args.archive:
-        meta = _build_batch_meta(batch, args)
+        meta = _build_batch_meta(batch, args, options.model)
         archive_name = generate_archive_name(meta["controleurs"])
         archive_dir = do_archive(output_dir, archive_name, meta)
         print(f"📦 Archivé → {archive_dir}")

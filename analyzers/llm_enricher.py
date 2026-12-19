@@ -12,7 +12,7 @@ Principes :
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Callable, Optional, TYPE_CHECKING
 from ir.schema import IRSchema, Flag, LLMInsight, KBToken
 from analyzers.constants import STOP_TOKENS
@@ -160,6 +160,9 @@ PRICING: dict[str, dict[str, float]] = {
 }
 
 
+COST_UNKNOWN_LABEL = "coût inconnu"
+
+
 @dataclass
 class KBCoverageReport:
     """Coverage stats from one enrichment session — KB hits vs LLM calls."""
@@ -217,8 +220,21 @@ class TokenUsage:
         return input_cost + cache_create_cost + cache_read_cost, output_cost, cache_economy
 
     def total_cost(self, model: str) -> float:
+        """Valeur numerique (telemetrie) : 0.0 si le modele n'a pas de tarif ; afficher via cost_label()."""
         input_cost, output_cost, _ = self.costs(model)
         return input_cost + output_cost
+
+    @staticmethod
+    def cost_known(model: str) -> bool:
+        return model in PRICING
+
+    def cost_label(self, model: str) -> str:
+        """Cout affichable : "$0.1234", ou "coût inconnu" sans tarif connu (jamais de tarif par defaut)."""
+        return f"${self.total_cost(model):.4f}" if self.cost_known(model) else COST_UNKNOWN_LABEL
+
+    def merge(self, other: "TokenUsage") -> None:
+        for f in fields(self):
+            setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
 
 
 def _recover_partial_json(raw: str) -> dict | None:

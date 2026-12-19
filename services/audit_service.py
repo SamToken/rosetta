@@ -876,21 +876,26 @@ class AuditPipeline:
             self._p(f"  [3b/4] Grille bugs techniques ({opts.model})...")
             try:
                 from analyzers.bug_enricher import BugEnricher
+                from analyzers.llm_enricher import TokenUsage
                 bug_enricher = BugEnricher(
                     model=opts.model, kb_provider=self._kb_provider,
                     table_matcher=self._table_matcher,
                 )
                 php_source = php_path.read_text(encoding="utf-8", errors="replace")
                 ir = bug_enricher.enrich(ir, php_source, call_graph=self._call_graph)
-                bug_cost = bug_enricher.usage.total_cost(opts.model)
+                # Les tokens de la grille comptent dans le total du fichier et de l'audit.
+                if usage is None:
+                    usage = TokenUsage()
+                usage.merge(bug_enricher.usage)
+                bug_cost = bug_enricher.usage.cost_label(opts.model)
                 crit = sum(1 for b in ir.bug_findings if b.severity.value == "critical")
                 high = sum(1 for b in ir.bug_findings if b.severity.value == "high")
                 if ir.bug_check_status == "incomplete":
-                    self._p(f"        ⚠ {ir.bug_check_label()} | ~${bug_cost:.4f}")
+                    self._p(f"        ⚠ {ir.bug_check_label()} | coût : {bug_cost}")
                 else:
                     self._p(
                         f"        ✓ {len(ir.bug_findings)} bug(s) "
-                        f"— 🔴{crit} critical / 🟠{high} high | ~${bug_cost:.4f}"
+                        f"— 🔴{crit} critical / 🟠{high} high | coût : {bug_cost}"
                     )
             except Exception as exc:
                 self._p(f"        ⚠ Grille bugs échouée : {exc}")
