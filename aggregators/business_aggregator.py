@@ -641,6 +641,7 @@ class BusinessAggregator:
             total.cache_creation_tokens += u.cache_creation_tokens
             total.skipped_flags += u.skipped_flags
             total.enriched_flags += u.enriched_flags
+            total.retried_flags += u.retried_flags
         return total
 
 

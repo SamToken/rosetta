@@ -147,6 +147,9 @@ INTERDICTIONS ABSOLUES dans business_rule :
 - Commencer par "Ce fragment", "Ce code", "Cette ligne" ou tout terme technique similaire
 """
 
+# Budget de sortie de base d'un enrichissement (≈450 tokens mesurés) ; doublé au retry.
+_BASE_MAX_TOKENS = 450
+
 # Tarifs Anthropic en $ par million de tokens
 # cache_read ≈ 10% du prix input (lecture depuis le cache de prompt)
 PRICING: dict[str, dict[str, float]] = {
@@ -189,6 +192,7 @@ class TokenUsage:
     cache_creation_tokens: int = 0
     skipped_flags: int = 0
     enriched_flags: int = 0
+    retried_flags: int = 0
 
     def costs(self, model: str) -> tuple[float, float, float]:
         """Retourne (coût_input_total, coût_output, économie_cache) en dollars.
@@ -614,28 +618,62 @@ class LLMEnricher:
     ) -> LLMInsight:
         user_message = self._build_prompt(flag, method_body, kb_context, kb_medium_context)
 
+        from llm_client import escalated_max_tokens
+
         extra = {} if temperature is None else {"temperature": temperature}
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=450,
-            system=[{
-                "type": "text",
-                "text": SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral"},
-            }],
-            messages=[{"role": "user", "content": user_message}],
-            **extra,
-        )
+        max_tokens = _BASE_MAX_TOKENS
 
-        # Comptabiliser les tokens
-        self.usage.input_tokens           += response.usage.input_tokens
-        self.usage.output_tokens          += response.usage.output_tokens
-        self.usage.cache_read_tokens      += getattr(response.usage, "cache_read_input_tokens", 0)
-        self.usage.cache_creation_tokens  += getattr(response.usage, "cache_creation_input_tokens", 0)
-        self.usage.enriched_flags         += 1
+        def call(budget: int):
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=budget,
+                system=[{
+                    "type": "text",
+                    "text": SYSTEM_PROMPT,
+                    "cache_control": {"type": "ephemeral"},
+                }],
+                messages=[{"role": "user", "content": user_message}],
+                **extra,
+            )
+            # Comptabiliser les tokens (chaque appel, retry inclus)
+            self.usage.input_tokens           += response.usage.input_tokens
+            self.usage.output_tokens          += response.usage.output_tokens
+            self.usage.cache_read_tokens      += getattr(response.usage, "cache_read_input_tokens", 0)
+            self.usage.cache_creation_tokens  += getattr(response.usage, "cache_creation_input_tokens", 0)
+            raw = response.content[0].text.strip() if response.content else ""
+            return response, raw
 
-        raw = response.content[0].text.strip()
+        response, raw = call(max_tokens)
+        # Un seul retry, budget doublé (plafonné) : réponse vide, tronquée ou JSON invalide
+        if self._needs_retry(response, raw):
+            budget = getattr(response, "max_tokens_used", None) or max_tokens
+            self.usage.retried_flags += 1
+            response, raw = call(escalated_max_tokens(budget))
+
+        self.usage.enriched_flags += 1
         return self._parse_response(flag.id, raw)
+
+    @classmethod
+    def _needs_retry(cls, response, raw: str) -> bool:
+        if not raw or getattr(response, "finish_reason", None) == "length":
+            return True
+        return cls._load_strict_json(raw) is None
+
+    @staticmethod
+    def _extract_json_text(raw: str) -> str:
+        # Supprimer les blocs markdown si le modèle en ajoute malgré l'instruction
+        cleaned = re.sub(r'^```\w*\s*', '', raw.strip())
+        cleaned = re.sub(r'\s*```$', '', cleaned.strip())
+        json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
+        return json_match.group(0) if json_match else cleaned
+
+    @classmethod
+    def _load_strict_json(cls, raw: str) -> dict | None:
+        try:
+            data = json.loads(cls._extract_json_text(raw))
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
 
     def _build_prompt(
         self,
@@ -666,20 +704,10 @@ class LLMEnricher:
         return "\n\n".join(parts)
 
     def _parse_response(self, flag_id: str, raw: str) -> LLMInsight:
-        # Supprimer les blocs markdown si le modèle en ajoute malgré l'instruction
-        cleaned = re.sub(r'^```\w*\s*', '', raw.strip())
-        cleaned = re.sub(r'\s*```$', '', cleaned.strip())
-        json_match = re.search(r'\{.*\}', cleaned, re.DOTALL)
-        if json_match:
-            cleaned = json_match.group(0)
-
-        data: dict | None = None
+        cleaned = self._extract_json_text(raw)
 
         # Tentative 1 : JSON valide
-        try:
-            data = json.loads(cleaned)
-        except json.JSONDecodeError:
-            pass
+        data = self._load_strict_json(raw)
 
         # Tentative 2 : JSON tronqué par max_tokens — extraction par regex
         if data is None:
