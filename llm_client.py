@@ -82,10 +82,21 @@ class _OpenAICompatMessages:
         u = data.get("usage") or {}
         cache_read = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
         cache_write = u.get("cache_creation_input_tokens") or 0
-        text = data["choices"][0]["message"].get("content") or ""
+        choice = data["choices"][0]
+        msg = choice.get("message") or {}
+        text = msg.get("content") or ""
+        reasoning = (
+            msg.get("reasoning_content")
+            or msg.get("reasoning")
+            or (msg.get("provider_specific_fields") or {}).get("reasoning")
+            or ""
+        )
         return SimpleNamespace(
             model=data.get("model") or payload["model"],
             content=[SimpleNamespace(text=text)],
+            finish_reason=choice.get("finish_reason"),
+            content_chars=len(text),
+            reasoning_chars=len(reasoning if isinstance(reasoning, str) else str(reasoning)),
             usage=SimpleNamespace(
                 input_tokens=max(0, (u.get("prompt_tokens") or 0) - cache_read - cache_write),
                 output_tokens=u.get("completion_tokens") or 0,
@@ -165,12 +176,20 @@ def effective_model(requested: str) -> str:
 
 
 def _trace(name: str, res) -> None:
-    """Une ligne par appel : heure, backend, modele reel, tokens. Ne doit jamais casser l'appel."""
+    """Une ligne par appel (tabulations) : heure, backend, modele reel, tokens in/out,
+    finish_reason, content_chars, reasoning_chars. Longueurs uniquement, jamais le contenu.
+    Ne doit jamais casser l'appel."""
     try:
         used = getattr(res, "model", None) or "?"
         u = res.usage
+        finish = getattr(res, "finish_reason", None) or getattr(res, "stop_reason", None) or "-"
+        content_chars = getattr(res, "content_chars", None)
+        reasoning_chars = getattr(res, "reasoning_chars", None)
         line = (f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{name}\t{used}\t"
-                f"{getattr(u, 'input_tokens', 0)}\t{getattr(u, 'output_tokens', 0)}\n")
+                f"{getattr(u, 'input_tokens', 0)}\t{getattr(u, 'output_tokens', 0)}\t"
+                f"{finish}\t"
+                f"{'-' if content_chars is None else content_chars}\t"
+                f"{'-' if reasoning_chars is None else reasoning_chars}\n")
         os.makedirs(os.path.dirname(_TRACE_FILE), exist_ok=True)
         with open(_TRACE_FILE, "a", encoding="utf-8") as f:
             f.write(line)
